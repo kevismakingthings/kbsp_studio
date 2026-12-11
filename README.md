@@ -30,9 +30,9 @@ Download the installer for your computer from the [latest release](https://githu
 
 | Computer | File |
 |---|---|
-| Mac with Apple Silicon (M1 or later) | `KBSP Studio_1.2.0_aarch64.dmg` |
-| Mac with Intel | `KBSP Studio_1.2.0_x64.dmg` |
-| Ubuntu | `KBSP Studio_1.2.0_amd64.AppImage` (recommended, updates itself fully) or `KBSP Studio_1.2.0_amd64.deb` |
+| Mac with Apple Silicon (M1 or later) | `KBSP.Studio_1.2.0_aarch64.dmg` |
+| Mac with Intel | `KBSP.Studio_1.2.0_x64.dmg` |
+| Ubuntu | `KBSP.Studio_1.2.0_amd64.AppImage` (recommended, updates itself fully) or `KBSP.Studio_1.2.0_amd64.deb` |
 
 **Mac:** open the `.dmg` and drag KBSP Studio into Applications. The app isn't signed with an Apple Developer ID, so macOS blocks it the first time:
 
@@ -54,7 +54,7 @@ chmod +x ~/Applications/KBSP*.AppImage
 **Ubuntu, .deb:**
 
 ```bash
-sudo apt install "./KBSP Studio_1.2.0_amd64.deb"
+sudo apt install ./KBSP.Studio_1.2.0_amd64.deb
 ```
 
 ### Updates
