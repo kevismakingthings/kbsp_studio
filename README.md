@@ -374,17 +374,15 @@ npm run dev
 GitHub builds and publishes releases; every installed copy picks them up within a few hours.
 
 1. Change the version number in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml` (for example to `1.2.1`), and run `npm install` so `package-lock.json` follows.
-2. Commit, then tag the commit with the same version. The tag's message becomes the "what's new" text the app shows. Push both:
+2. Commit. The commit message becomes the release notes, the "what's new" text the app shows, so write it for yourself as the reader.
+3. Push to `main`.
 
-```bash
-git tag -a v1.2.1 -m "What's new: …"
-```
+The **build** workflow tests every push to `main`. When the version number is one that hasn't been released yet, it also:
+- builds the Mac (Apple Silicon and Intel) and Ubuntu installers,
+- signs the update files,
+- creates the `v1.2.1` tag, and publishes the release with a `latest.json` that the apps read.
 
-```bash
-git push origin main v1.2.1
-```
-
-3. The **build** workflow runs the tests, builds the Mac (Apple Silicon and Intel) and Ubuntu installers, signs the update files, and publishes the release with a `latest.json` that the apps read. Running the workflow by hand (Actions → build → Run workflow) only builds the installers, without releasing them.
+Pushes that keep the same version are only tested. Running the workflow by hand (Actions → build → Run workflow) only builds the installers, without releasing them.
 
 Update files are signed with the updater key. The public half is in `src-tauri/tauri.conf.json`. The private half and its password are the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, with a backup kept outside GitHub. If the private key is ever lost, make a new pair (`npx tauri signer generate`), put the new public key in `tauri.conf.json` and the private key in the secrets. Installed copies then need that next version installed by hand once, since they only trust the old key.
 

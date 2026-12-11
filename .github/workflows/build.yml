@@ -1,16 +1,22 @@
-# Builds KBSP Studio for macOS (Apple Silicon and Intel) and Ubuntu, after the tests pass.
-# - A version tag (v1.2.3) publishes a GitHub release with the installers, the signed update files
-#   and latest.json, which installed copies of the app read to update themselves.
-# - Running it by hand (Actions → build → Run workflow) only builds; the installers are attached to the run.
+# Tests every push to main. When the version in package.json is new (no release v<version> yet),
+# it also builds KBSP Studio for macOS (Apple Silicon and Intel) and Ubuntu and publishes a GitHub
+# release with the installers, the signed update files and latest.json, which installed copies of the
+# app read to update themselves. The release notes are the message of the commit that was pushed.
+# Running it by hand (Actions → build → Run workflow) only builds; the installers are attached to the run.
 name: build
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# One run at a time, so two quick pushes can't both release the same version.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   test:
@@ -27,8 +33,37 @@ jobs:
           npm i --no-save playwright@1
           npm run test:e2e
 
+  version:
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+      notes: ${{ steps.v.outputs.notes }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && ! gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            echo "Version $VERSION is new: building and releasing it."
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            echo "Version $VERSION is already released (or this is a manual run): not releasing."
+          fi
+          {
+            echo 'notes<<KBSP_NOTES_END'
+            git log -1 --format=%B | grep -v -E '^(Co-Authored-By|Claude-Session):' | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}'
+            echo 'KBSP_NOTES_END'
+          } >> "$GITHUB_OUTPUT"
+
   build:
-    needs: test
+    needs: [test, version]
+    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false
       matrix:
@@ -42,17 +77,6 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
-      - name: Release notes from the tag message
-        id: notes
-        if: startsWith(github.ref, 'refs/tags/')
-        shell: bash
-        run: |
-          git fetch --force --depth=1 origin "+${GITHUB_REF}:${GITHUB_REF}"
-          {
-            echo 'body<<KBSP_NOTES_END'
-            git tag -l --format='%(contents)' "${GITHUB_REF_NAME}" | sed '/-----BEGIN PGP SIGNATURE-----/,$d'
-            echo 'KBSP_NOTES_END'
-          } >> "$GITHUB_OUTPUT"
       - name: Linux build dependencies
         if: startsWith(matrix.platform, 'ubuntu')
         run: |
@@ -75,9 +99,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           args: ${{ matrix.args }}
-          tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
-          releaseName: 'KBSP Studio ${{ github.ref_name }}'
-          releaseBody: ${{ steps.notes.outputs.body || 'See the Install section of the README for which file to download.' }}
+          tagName: ${{ needs.version.outputs.release == 'true' && format('v{0}', needs.version.outputs.version) || '' }}
+          releaseName: 'KBSP Studio ${{ needs.version.outputs.version }}'
+          releaseBody: ${{ needs.version.outputs.notes }}
+          releaseCommitish: ${{ github.sha }}
           releaseDraft: true
           includeUpdaterJson: true
       - uses: actions/upload-artifact@v4
@@ -91,13 +116,15 @@ jobs:
 
   # The release stays a draft until every installer is on it, so apps never see a half-finished one.
   publish:
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: v${{ needs.version.outputs.version }}
         run: |
-          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
-          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx latest.json
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
