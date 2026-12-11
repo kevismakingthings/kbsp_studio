@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.bridge-config/
+src-tauri/target/
+src-tauri/gen/
+*.key
+*.key.pub.bak
+.env
+.DS_Store

@@ -1,0 +1,44 @@
+// Shared plumbing for the online services. Endpoints can be overridden per computer in
+// config.json ("endpoints": {...}) for testing against local mock servers.
+export const DEFAULT_ENDPOINTS = {
+  googleAuth: 'https://accounts.google.com/o/oauth2/v2/auth',
+  googleToken: 'https://oauth2.googleapis.com/token',
+  calendarApi: 'https://www.googleapis.com/calendar/v3',
+  places: 'https://places.googleapis.com/v1',
+  instagram: 'https://graph.instagram.com',
+  facebookGraph: 'https://graph.facebook.com/v27.0',
+  openMeteo: 'https://api.open-meteo.com/v1/forecast',
+  nominatim: 'https://nominatim.openstreetmap.org/search',
+};
+
+export class IntegrationError extends Error {
+  constructor(message, { status, reconnect = false, detail } = {}) {
+    super(message);
+    this.status = status;
+    this.reconnect = reconnect;
+    this.detail = detail;
+  }
+}
+
+// ctx = { host, store, config }
+export function endpoints(ctx) {
+  return { ...DEFAULT_ENDPOINTS, ...((ctx.config && ctx.config.endpoints) || {}) };
+}
+
+export function qs(params) {
+  return Object.entries(params)
+    .filter(([, v]) => v !== undefined && v !== null && v !== '')
+    .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+    .join('&');
+}
+
+export function apiError(service, res) {
+  const j = res.json() || {};
+  const e = j.error || {};
+  const msg = (typeof e === 'string' ? e : e.message) || j.message || j.error_description || res.text.slice(0, 200) || `HTTP ${res.status}`;
+  return new IntegrationError(`${service}: ${msg}`, { status: res.status, detail: j });
+}
+
+export const getIntegration = (store, key) => store.getSetting(`integration.${key}`) || {};
+export const setIntegration = (store, key, patch) =>
+  store.setSetting(`integration.${key}`, { ...getIntegration(store, key), ...patch }, { silent: true });

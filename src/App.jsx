@@ -1,0 +1,226 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sun, ListChecks, SquareKanban, Users, CalendarDays, FilePenLine, Wallet, Heart, Settings as SettingsIcon, CircleHelp, Plus } from 'lucide-react';
+import logo from './assets/logo-128.png';
+import { AppCtx } from './context.js';
+import { UiProvider, useUi, Button, cx } from './components/ui.jsx';
+import { Setup, Locked } from './views/Setup.jsx';
+import { Today } from './views/Today.jsx';
+import { Pipeline, ClientsList } from './views/Clients.jsx';
+import { ClientPage } from './views/ClientPage.jsx';
+import { JobPage } from './views/JobPage.jsx';
+import { CalendarView } from './views/Calendar.jsx';
+import { ContractsList, ContractEditor } from './views/Contracts.jsx';
+import { Payments } from './views/Payments.jsx';
+import { Socials } from './views/Socials.jsx';
+import { Settings } from './views/Settings.jsx';
+import { TodoPage } from './views/Todo.jsx';
+import { Help } from './views/Help.jsx';
+import { QuickInquiry } from './views/QuickInquiry.jsx';
+import { syncAll } from './core/automation.js';
+import { sendDueReminders } from './core/reminders.js';
+import { googleStatus, syncGoogle } from './core/integrations/google.js';
+import { instagramStatus, syncInstagram } from './core/integrations/instagram.js';
+import { reviewsStatus, syncReviews } from './core/integrations/places.js';
+import { checkAllPending } from './core/integrations/esign.js';
+import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
+import { getIntegration } from './core/integrations/context.js';
+import { fmtAgo } from './core/util.js';
+import { Updater } from './core/updates.js';
+import { UpdateBadge } from './views/Updates.jsx';
+
+const NAV = [
+  ['today', 'Today', Sun],
+  ['todo', 'To-do', ListChecks],
+  ['pipeline', 'Pipeline', SquareKanban],
+  ['clients', 'Clients', Users],
+  ['calendar', 'Calendar', CalendarDays],
+  ['contracts', 'Contracts', FilePenLine],
+  ['payments', 'Payments', Wallet],
+  ['socials', 'Socials', Heart],
+  ['settings', 'Settings', SettingsIcon],
+  ['help', 'Help & setup', CircleHelp],
+];
+
+export function App({ host, session }) {
+  return <UiProvider><Boot host={host} session={session} /></UiProvider>;
+}
+
+function Boot({ host, session }) {
+  const [state, setState] = useState({ state: 'loading' });
+  const start = useCallback(async (fn) => {
+    try { setState(await fn()); } catch (e) { console.error(e); setState({ state: 'error', error: e.message || String(e) }); }
+  }, []);
+  useEffect(() => { start(() => session.start()); }, [session, start]);
+
+  if (state.state === 'loading') return <div className="boot">Opening KBSP Studio…</div>;
+  if (state.state === 'error') return (
+    <div className="boot boot-error">
+      <h2>Couldn't open the data folder</h2><p>{state.error}</p>
+      <Button onClick={() => start(() => session.start())}>Try again</Button>{' '}
+      <Button onClick={() => setState({ state: 'setup', info: session.info })}>Choose another folder</Button>
+    </div>
+  );
+  if (state.state === 'setup') return <Setup host={host} session={session} onDone={(fn) => start(fn)} />;
+  if (state.state === 'locked') return <Locked lock={state.lock} session={session} onOpen={() => start(() => session.open({ force: true }))} onSwitch={() => setState({ state: 'setup', info: session.info })} />;
+  return <Shell host={host} session={session} />;
+}
+
+function Shell({ host, session }) {
+  const { toast, run } = useUi();
+  const [route, setRoute] = useState({ page: 'today' });
+  const history = useRef([]);
+  const [quickAdd, setQuickAdd] = useState(false);
+  const [banners, setBanners] = useState({ conflicts: session.conflicts, takenOver: null, saveError: null, keptLocal: null });
+  const [syncing, setSyncing] = useState({});
+  const store = session.store;
+  const ctx = useMemo(() => ({ host, store, config: session.config }), [host, store, session.config]);
+  const updater = useMemo(() => new Updater({ host, store, info: session.info || {} }), [host, store, session]);
+  useEffect(() => { updater.start(); return () => updater.stop(); }, [updater]);
+  useEffect(() => { window.__kbsp = { ...(window.__kbsp || {}), updater }; }, [updater]);
+
+  const navigate = useCallback((page, id, extra) => {
+    setRoute((cur) => { history.current.push(cur); return { page, id, ...extra }; });
+    document.querySelector('.main')?.scrollTo(0, 0);
+  }, []);
+  const back = useCallback(() => setRoute(history.current.pop() || { page: 'today' }), []);
+
+  // ---- background work ----
+  const syncIntegrations = useCallback(async ({ force = false, only, quiet = false } = {}) => {
+    const due = (key, ms) => force || !getIntegration(store, key).lastSync || Date.now() - new Date(getIntegration(store, key).lastSync).getTime() > ms;
+    const results = {};
+    const step = async (name, statusFn, syncFn, ms) => {
+      if (only && only !== name) return;
+      try {
+        const st = await statusFn(ctx);
+        if (!st.connected || !due(name, ms)) return;
+        setSyncing((s) => ({ ...s, [name]: true }));
+        results[name] = await syncFn(ctx);
+      } catch (e) {
+        console.warn(name, e);
+        store.setSetting(`integration.${name}`, { ...getIntegration(store, name), lastError: e.message }, { silent: true });
+        if (force && !quiet) toast(e.message, { error: true });
+      } finally { setSyncing((s) => ({ ...s, [name]: false })); }
+    };
+    await step('google', googleStatus, syncGoogle, 10 * 60 * 1000);
+    await step('instagram', instagramStatus, syncInstagram, 6 * 3600 * 1000);
+    await step('places', reviewsStatus, syncReviews, 24 * 3600 * 1000);
+    await step('homeassistant', haStatus, syncHomeAssistant, 2 * 60 * 1000);
+    if (!only || only === 'esign') await checkAllPending(ctx).catch((e) => console.warn('esign', e));
+    return results;
+  }, [ctx, store, toast]);
+
+  useEffect(() => {
+    syncAll(store);
+    sendDueReminders(host, store).catch(() => {});
+    const t1 = setInterval(() => { syncAll(store); sendDueReminders(host, store).catch(() => {}); }, 60 * 1000);
+    const t2 = setTimeout(() => syncIntegrations(), 3000);
+    const t3 = setInterval(() => syncIntegrations(), 10 * 60 * 1000);
+    const t4 = setInterval(() => syncIntegrations({ only: 'homeassistant' }), 2 * 60 * 1000);
+    const onFocus = () => session.checkExternalChanges().then((reloaded) => { if (reloaded) toast('Loaded changes from your other computer.'); }).catch(() => {});
+    window.addEventListener('focus', onFocus);
+    const offs = [
+      session.on('taken-over', (l) => setBanners((b) => ({ ...b, takenOver: l }))),
+      session.on('kept-local', (name) => setBanners((b) => ({ ...b, keptLocal: name }))),
+      store.on('save-error', (m) => setBanners((b) => ({ ...b, saveError: m }))),
+      store.on('saved', () => setBanners((b) => (b.saveError ? { ...b, saveError: null } : b))),
+    ];
+    const unClose = host.onCloseRequested(async () => { await session.close(); });
+    const key = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setQuickAdd(true); }
+    };
+    window.addEventListener('keydown', key);
+    return () => {
+      clearInterval(t1); clearTimeout(t2); clearInterval(t3); clearInterval(t4);
+      window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', key);
+      offs.forEach((o) => o()); if (typeof unClose === 'function') unClose(); else Promise.resolve(unClose).then((f) => f && f());
+    };
+  }, [host, session, store, syncIntegrations, toast]);
+
+  // When calendar items change, push to Google a little later.
+  useEffect(() => {
+    let t;
+    const off = store.on('change', (e) => {
+      if (!e.tables || !e.tables.some((x) => x === 'calendar_items' || x === 'jobs')) return;
+      clearTimeout(t);
+      t = setTimeout(() => { googleStatus(ctx).then((s) => { if (s.connected) syncIntegrations({ force: true, only: 'google' }); }); }, 8000);
+    });
+    return () => { off(); clearTimeout(t); };
+  }, [ctx, store, syncIntegrations]);
+
+  // When to-dos change, send them to Home Assistant a few seconds later.
+  useEffect(() => {
+    let t;
+    const off = store.on('change', (e) => {
+      if (!e.tables || !e.tables.some((x) => x === 'tasks' || x === 'clients')) return;
+      clearTimeout(t);
+      t = setTimeout(() => syncIntegrations({ force: true, only: 'homeassistant', quiet: true }), 4000);
+    });
+    return () => { off(); clearTimeout(t); };
+  }, [store, syncIntegrations]);
+
+  const value = { host, session, store, ctx, navigate, back, route, syncIntegrations, syncing, updater, openQuickAdd: () => setQuickAdd(true) };
+  const page = route.page;
+  let body;
+  if (page === 'today') body = <Today />;
+  else if (page === 'todo') body = <TodoPage />;
+  else if (page === 'pipeline') body = <Pipeline />;
+  else if (page === 'clients') body = <ClientsList />;
+  else if (page === 'client') body = <ClientPage id={route.id} />;
+  else if (page === 'job') body = <JobPage id={route.id} />;
+  else if (page === 'calendar') body = <CalendarView />;
+  else if (page === 'contracts') body = <ContractsList tab={route.tab} />;
+  else if (page === 'contract') body = <ContractEditor id={route.id} />;
+  else if (page === 'payments') body = <Payments />;
+  else if (page === 'socials') body = <Socials />;
+  else if (page === 'settings') body = <Settings tab={route.tab} />;
+  else if (page === 'help') body = <Help anchor={route.anchor} />;
+
+  const activeNav = { client: 'clients', job: 'pipeline', contract: 'contracts' }[page] || page;
+  return (
+    <AppCtx.Provider value={value}>
+      <div className="app">
+        <nav className="sidebar">
+          <div className="brand"><img className="brand-mark" src={logo} alt="" /><div><b>KBSP Studio</b><small>{session.config.deviceName}</small></div></div>
+          <button className="btn btn-primary btn-block" onClick={() => setQuickAdd(true)} title="Ctrl/⌘ + N"><Plus size={16} strokeWidth={2.25} aria-hidden /> New inquiry</button>
+          {NAV.map(([id, label, icon]) => (
+            <button key={id} className={cx('nav', activeNav === id && 'active')} onClick={() => { history.current = []; setRoute({ page: id }); }}>
+              <span className="nav-icon" aria-hidden>{React.createElement(icon, { size: 18, strokeWidth: 1.75 })}</span>{label}
+            </button>
+          ))}
+          <div className="sidebar-foot">
+            <SaveState store={store} />
+            <UpdateBadge onOpen={() => setRoute({ page: 'settings', tab: 'updates' })} />
+            {session.info?.version && <div className="app-version" title="KBSP Studio version">Version {session.info.version}</div>}
+          </div>
+        </nav>
+        <main className="main">
+          {banners.takenOver && (
+            <div className="banner banner-danger">
+              KBSP Studio was opened on <b>{banners.takenOver.device || banners.takenOver.hostname}</b>. To avoid overwriting its work, this window stopped saving.
+              Close the app here and keep working there, or <Button small onClick={() => window.location.reload()}>reload here</Button> to take the data back (closes it there).
+            </div>
+          )}
+          {banners.saveError && <div className="banner banner-danger">Couldn't save to the data folder: {banners.saveError}. Your changes are kept in memory and will be saved when it's reachable again.</div>}
+          {banners.keptLocal && <div className="banner">A newer copy arrived from your other computer while you had unsaved changes here. Yours was kept; theirs is in Backups ({banners.keptLocal}). <Button small onClick={() => setBanners((b) => ({ ...b, keptLocal: null }))}>OK</Button></div>}
+          {banners.conflicts && banners.conflicts.length > 0 && (
+            <div className="banner">Your sync app made {banners.conflicts.length === 1 ? 'a conflict copy' : `${banners.conflicts.length} conflict copies`} of the database (the app was probably open on both computers).{' '}
+              <Button small onClick={() => setRoute({ page: 'settings', tab: 'data' })}>Review</Button></div>
+          )}
+          {body}
+        </main>
+        {quickAdd && <QuickInquiry onClose={() => setQuickAdd(false)} />}
+      </div>
+    </AppCtx.Provider>
+  );
+}
+
+function SaveState({ store }) {
+  const [s, setS] = useState({ at: null, dirty: false });
+  useEffect(() => {
+    const offs = [store.on('change', () => setS((x) => ({ ...x, dirty: true }))), store.on('saved', () => setS({ at: new Date().toISOString(), dirty: false }))];
+    const t = setInterval(() => setS((x) => ({ ...x })), 30000);
+    return () => { offs.forEach((o) => o()); clearInterval(t); };
+  }, [store]);
+  if (store.readOnly) return <span className="save-state bad">Not saving (open elsewhere)</span>;
+  return <span className="save-state">{s.dirty ? 'Saving…' : s.at ? `Saved ${fmtAgo(s.at)}` : 'All changes saved'}</span>;
+}

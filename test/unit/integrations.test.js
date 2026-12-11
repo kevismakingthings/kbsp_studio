@@ -1,0 +1,351 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Session } from '../../src/core/session.js';
+import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
+import { startMockApis } from '../support/mock-apis.js';
+import { saveGoogleClient, connectGoogle, syncGoogle, freeBusy, googleStatus } from '../../src/core/integrations/google.js';
+import { connectInstagram, syncInstagram, instagramStatus, chooseInstagramAccount, tokenKind } from '../../src/core/integrations/instagram.js';
+import { saveReviewsConfig, syncReviews, findPlace, reviewLink } from '../../src/core/integrations/places.js';
+import { sendForSignature, checkSignature, checkAllPending, setEsignProvider, esignProvider, esignStatus } from '../../src/core/integrations/esign.js';
+import { docuseal } from '../../src/core/integrations/docuseal.js';
+import { documenso, documensoSite } from '../../src/core/integrations/documenso.js';
+import { KBContract } from '../../src/contract/contract-layout.js';
+import { forecast, geocode } from '../../src/core/integrations/weather.js';
+import { sunSummary } from '../../src/core/sun.js';
+import { syncJob } from '../../src/core/automation.js';
+import { createContract } from '../../src/core/contracts.js';
+import { addDays, today } from '../../src/core/util.js';
+
+let mock;
+test.before(async () => { mock = await startMockApis(); });
+test.after(async () => { await mock.close(); });
+
+async function setup() {
+  const SQL = await loadSql();
+  const host = nodeHost({ followUrls: /\/google\/auth/ });
+  await host.configSet({ endpoints: mock.endpoints });
+  const session = new Session(host, SQL);
+  await session.start();
+  const dir = tmpDir();
+  await session.setup({ dataDir: dir });
+  const ctx = { host, store: session.store, config: session.config };
+  const client = session.store.save('clients', { name: 'Nathan', email: 'nathan@example.com' });
+  const pkg = session.store.list('packages').find((p) => p.type === 'proposal');
+  const job = session.store.save('jobs', { client_id: client.id, type: 'proposal', stage: 'booked', shoot_date: addDays(today(), 5), start_time: '16:30', coverage_minutes: 60, location_name: 'Bolsa Chica', package_id: pkg.id });
+  syncJob(session.store, job.id);
+  return { ctx, session, host, dir, client, job };
+}
+
+test('Google: sign in with PKCE, create the calendar, two-way sync', async () => {
+  const { ctx, job } = await setup();
+  await saveGoogleClient(ctx, { clientId: 'cid.apps.googleusercontent.com', clientSecret: 'shh' });
+  const st = await connectGoogle(ctx, { timeoutMs: 5000 });
+  assert.equal(st.connected, true);
+  assert.ok(st.calendarId);
+  const opened = ctx.host.commands.opened.find((o) => o.kind === 'url');
+  assert.match(opened.target, /code_challenge_method=S256/);
+  assert.match(decodeURIComponent(opened.target), /calendar\.app\.created/);
+
+  const s1 = await syncGoogle(ctx);
+  assert.equal(s1.pushed, 3); // shoot, gallery due, sneak peeks
+  const g = mock.state.google;
+  const shootEv = [...g.events.values()].find((e) => e.extendedProperties.private.kbspKind === 'shoot');
+  assert.equal(shootEv.summary, 'Nathan · Proposal');
+  assert.equal(shootEv.start.dateTime, `${job.shoot_date}T16:30:00`);
+
+  // nothing changed: nothing pushed
+  assert.equal((await syncGoogle(ctx)).pushed, 0);
+
+  // moved on the phone: one hour later, next day
+  const newDate = addDays(job.shoot_date, 1);
+  const offsetStart = new Date(`${newDate}T17:30:00`).toISOString();
+  const offsetEnd = new Date(`${newDate}T18:30:00`).toISOString();
+  g.editEvent(shootEv.id, { start: { dateTime: offsetStart }, end: { dateTime: offsetEnd } });
+  const s3 = await syncGoogle(ctx);
+  assert.equal(s3.updatedLocal, 1);
+  const moved = ctx.store.get('jobs', job.id);
+  assert.equal(moved.shoot_date, newDate);
+  assert.equal(moved.start_time, '17:30');
+  // gallery due follows the new date and is pushed
+  assert.ok(s3.pushed >= 1);
+
+  // made on the phone in the KBSP calendar -> appears in the app
+  g.addEvent(st.calendarId, { summary: 'Consult call with Maya', start: { dateTime: new Date(`${newDate}T10:00:00`).toISOString() }, end: { dateTime: new Date(`${newDate}T10:30:00`).toISOString() } });
+  const s4 = await syncGoogle(ctx);
+  assert.equal(s4.created, 1);
+  assert.ok(ctx.store.list('calendar_items').find((i) => i.kind === 'consult' && i.source === 'google'));
+
+  // deleted in the app -> deleted in Google
+  const blocked = ctx.store.save('calendar_items', { kind: 'blocked', title: 'Dentist', starts_at: newDate, ends_at: newDate, all_day: 1, source: 'manual' });
+  await syncGoogle(ctx);
+  const ev = [...g.events.values()].find((e) => e.summary === 'Dentist');
+  assert.equal(ev.status, 'confirmed');
+  ctx.store.remove('calendar_items', blocked.id);
+  const s5 = await syncGoogle(ctx);
+  assert.equal(s5.deletedRemote, 1);
+  assert.equal(ev.status, 'cancelled');
+
+  // access token expired -> refreshed transparently
+  g.access.clear();
+  const tokens = JSON.parse(await ctx.host.secretGet('google_tokens'));
+  tokens.expires_at = 0;
+  await ctx.host.secretSet('google_tokens', tokens);
+  await syncGoogle(ctx);
+
+  const busy = await freeBusy(ctx, newDate);
+  assert.equal(busy.length, 1);
+  assert.equal((await googleStatus(ctx)).connected, true);
+});
+
+test('Instagram (older Instagram-login apps): connect with a token, daily snapshot and posts, skipping refused metrics', async () => {
+  const { ctx } = await setup();
+  await assert.rejects(() => connectInstagram(ctx, 'IGwrong'), /access token expired/);
+  const st = await connectInstagram(ctx, 'IGTOKEN');
+  assert.equal(st.username, 'kev_bots_shots');
+  const r = await syncInstagram(ctx);
+  assert.equal(r.followers, 2431);
+  assert.ok(r.skipped.includes('follows_and_unfollows'));
+  const snap = ctx.store.list('social_snapshots', { where: { platform: 'instagram' } })[0];
+  assert.equal(snap.followers, 2431);
+  assert.equal(snap.reach, 1200);
+  assert.equal(snap.profile_views, 85);
+  const posts = ctx.store.list('social_posts', { order: 'posted_at desc' });
+  assert.deepEqual(posts.map((p) => p.kind), ['reel', 'carousel']);
+  assert.equal(posts[0].saves, 41);
+  assert.equal(posts[1].views, null, 'views refused for the carousel');
+  assert.equal(posts[1].reach, 900, 'other metrics still saved');
+  mock.state.ig.followers = 2440;
+  await syncInstagram(ctx);
+  assert.equal(ctx.store.list('social_snapshots', { where: { platform: 'instagram' } }).length, 1, 'one snapshot per day');
+});
+
+test('Instagram (Unified login, new apps): system-user token, account ID, graph.facebook.com', async () => {
+  const { ctx } = await setup();
+  const fb = mock.state.fb;
+  assert.equal(tokenKind('EAATESTSUAT'), 'unified');
+  assert.equal(tokenKind(' IGAAxyz'), 'instagram');
+  await assert.rejects(() => connectInstagram(ctx, 'EAAwrong'), /stopped working.*Unified login/);
+  // a token with no Instagram account shared
+  const saved = fb.accounts;
+  fb.accounts = [];
+  await assert.rejects(() => connectInstagram(ctx, fb.token), /no Instagram account was shared/);
+  fb.accounts = saved;
+
+  fb.calls.length = 0;
+  const st = await connectInstagram(ctx, ` ${fb.token}\n`);
+  assert.deepEqual([st.connected, st.kind, st.username, st.accountId, st.expiresAt, st.insightsError], [true, 'unified', 'kev_bots_shots', '17841400000000001', null, null]);
+  assert.equal(fb.calls[0], '/me/assigned_instagram_accounts');
+  const r = await syncInstagram(ctx);
+  assert.equal(r.followers, mock.state.ig.followers);
+  assert.ok(!fb.calls.some((c) => /^\/me\/(media|insights)/.test(c)), 'uses the account ID, not /me');
+  assert.ok(!fb.calls.includes('/refresh_access_token'));
+  const snap = ctx.store.list('social_snapshots', { where: { platform: 'instagram' } })[0];
+  assert.deepEqual([snap.reach, snap.views, snap.new_followers, snap.profile_views], [1500, 6100, 12, null]);
+  assert.ok(!r.skipped.includes('profile_views') && !r.skipped.includes('reach'), 'asks only for metrics this setup has');
+  const posts = ctx.store.list('social_posts', { order: 'posted_at desc' });
+  assert.deepEqual(posts.map((p) => [p.kind, p.saves]), [['reel', 41], ['carousel', 6]]);
+
+  // two accounts shared with one token: pick the other
+  fb.accounts = [...saved, { id: '17841400000000002', username: 'kevbot_weddings' }];
+  await connectInstagram(ctx, fb.token);
+  const st2 = await chooseInstagramAccount(ctx, '17841400000000002');
+  assert.deepEqual([st2.accountId, st2.username, st2.accounts.length], ['17841400000000002', 'kevbot_weddings', 2]);
+  fb.accounts = saved;
+
+  // configuration without instagram_manage_insights: connects, and says what to fix
+  fb.insights = false;
+  const st3 = await connectInstagram(ctx, fb.token);
+  assert.match(st3.insightsError, /instagram_manage_insights/);
+  const r3 = await syncInstagram(ctx);
+  assert.equal(r3.followers, mock.state.ig.followers, 'followers still come through');
+  fb.insights = true;
+
+  // revoked (app removed from the business portfolio): a clear message, marked for reconnecting
+  fb.revoked = true;
+  await assert.rejects(() => syncInstagram(ctx), (e) => e.reconnect && /stopped working/.test(e.message));
+  assert.match((await instagramStatus(ctx)).lastError, /stopped working/);
+  fb.revoked = false;
+});
+
+test('Google reviews: rating, reviews, matched to the client, review link', async () => {
+  const { ctx, job } = await setup();
+  ctx.store.patch('jobs', job.id, { delivered_at: new Date().toISOString() });
+  await saveReviewsConfig(ctx, { apiKey: 'PLACESKEY', placeId: '' });
+  const found = await findPlace(ctx, 'kev_bot shots');
+  assert.equal(found[0].id, 'ChIJkbsp', 'finds a business with no public address');
+  assert.match(found[0].address, /No public address/);
+  const byId = await findPlace(ctx, ' ChIJkbsp ');
+  assert.equal(byId[0].id, 'ChIJkbsp', 'a pasted Place ID is looked up directly');
+  assert.equal(byId[0].name, "kev_bot's shots! photography");
+  assert.deepEqual(await findPlace(ctx, 'ChIJnotreal'), [], 'an unknown Place ID finds nothing');
+  await saveReviewsConfig(ctx, { placeId: 'ChIJkbsp' });
+  const r = await syncReviews(ctx);
+  assert.deepEqual(r, { rating: 5, count: 23, added: 1 });
+  const rv = ctx.store.list('reviews')[0];
+  assert.equal(rv.author, 'Nathan');
+  assert.ok(rv.client_id);
+  assert.ok(ctx.store.get('jobs', job.id).reviewed_at);
+  assert.match(reviewLink(ctx.store), /writereview\?placeid=ChIJkbsp/);
+  assert.equal((await syncReviews(ctx)).added, 0);
+});
+
+test('DocuSeal: send with fields on the signature lines, then download the signed PDF', async () => {
+  const { ctx, job, dir } = await setup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  setEsignProvider(ctx.store, 'docuseal');
+  await docuseal.saveConfig(ctx, { apiKey: 'DSKEY', baseUrl: mock.docusealBase });
+  const sent = await sendForSignature(ctx, c.id, { email: 'nathan@example.com' });
+  assert.equal(sent.link, 'https://docuseal.test/s/slug11');
+  const body = mock.state.docuseal.lastBody;
+  assert.equal(body.documents[0].name, 'KBSP_CONTRACT_NATHAN_PROPOSAL');
+  assert.ok(Buffer.from(body.documents[0].file, 'base64').subarray(0, 5).toString() === '%PDF-');
+  // no saved signature image yet -> photographer signs in DocuSeal too
+  assert.deepEqual(body.submitters.map((s) => s.role), ['Photographer', 'Client']);
+  const sig = body.documents[0].fields.find((f) => f.name === 'Client Signature').areas[0];
+  assert.ok(sig.x > 0 && sig.x < 1 && sig.y > 0 && sig.y < 1 && sig.page >= 2, JSON.stringify(sig));
+  assert.equal(ctx.store.get('contracts', c.id).status, 'sent');
+  assert.equal(ctx.store.get('jobs', job.id).stage, 'contract_sent');
+
+  assert.equal(await checkSignature(ctx, c.id), 'sent');
+  mock.state.docuseal.complete(1);
+  assert.equal(await checkSignature(ctx, c.id), 'completed');
+  const after = ctx.store.get('contracts', c.id);
+  assert.equal(after.status, 'signed');
+  assert.match(after.signed_pdf_path, /_SIGNED\.pdf$/);
+  assert.ok(fs.existsSync(path.join(dir, after.signed_pdf_path)));
+});
+
+test('DocuSeal with a saved signature: only the client signs', async () => {
+  const { ctx, job } = await setup();
+  const png = fs.readFileSync(new URL('../support/signature.txt', import.meta.url), 'utf8').trim();
+  ctx.store.setSetting('business', { ...ctx.store.getSetting('business'), signatureImage: png });
+  const c = createContract(ctx.store, job, 'proposal');
+  setEsignProvider(ctx.store, 'docuseal');
+  await docuseal.saveConfig(ctx, { apiKey: 'DSKEY', baseUrl: mock.docusealBase });
+  await sendForSignature(ctx, c.id, { sendEmail: false });
+  const body = mock.state.docuseal.lastBody;
+  assert.deepEqual(body.submitters.map((s) => s.role), ['Client']);
+  assert.equal(body.send_email, false);
+});
+
+const signatureSetup = async () => {
+  const r = await setup();
+  const png = fs.readFileSync(new URL('../support/signature.txt', import.meta.url), 'utf8').trim();
+  r.ctx.store.setSetting('business', { ...r.ctx.store.getSetting('business'), signatureImage: png });
+  return r;
+};
+
+test('Documenso is the default e-signature service; server addresses are normalized', async () => {
+  const { ctx } = await setup();
+  assert.equal(esignProvider(ctx.store).id, 'documenso');
+  assert.equal((await esignStatus(ctx)).connected, false);
+  for (const u of ['https://sign.example.com', 'https://sign.example.com/', 'https://sign.example.com/api/v2', 'https://sign.example.com/api/v1/', ' https://sign.example.com/api ']) {
+    assert.equal(documensoSite(u), 'https://sign.example.com', u);
+  }
+  await assert.rejects(documenso.saveConfig(ctx, { baseUrl: 'sign.example.com' }), /address of your Documenso server/);
+  await documenso.saveConfig(ctx, { apiKey: 'api_WRONG', baseUrl: mock.documensoBase + '/api/v2/' });
+  assert.equal((await esignStatus(ctx)).baseUrl, mock.documensoBase);
+  await assert.rejects(documenso.test(ctx), /token was not accepted/);
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token });
+  assert.equal(await documenso.test(ctx), true);
+});
+
+test('Documenso: one-off PDF with fields on the signature lines, emailed, then the signed PDF comes back', async () => {
+  const { ctx, job, dir } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  const sent = await sendForSignature(ctx, c.id, { email: 'nathan@example.com' });
+  const dm = mock.state.documenso;
+  assert.equal(sent.provider, 'documenso');
+  assert.match(sent.id, /^envelope_/);
+  assert.match(sent.link, /^https:\/\/sign\.test\/sign\/tok/);
+  assert.equal(sent.ownerLink, null);
+
+  const pl = dm.lastPayload;
+  assert.equal(pl.type, 'DOCUMENT');
+  assert.equal(pl.title, 'KBSP_CONTRACT_NATHAN_PROPOSAL');
+  assert.equal(pl.externalId, c.id);
+  assert.equal(pl.meta.distributionMethod, 'EMAIL');
+  assert.equal(pl.meta.signingOrder, 'PARALLEL');
+  assert.equal(pl.meta.dateFormat, 'MM/dd/yyyy');
+  assert.equal(dm.lastFile.name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  assert.equal(dm.lastFile.type, 'application/pdf');
+  assert.ok(dm.lastFile.bytes.length > 2000, 'the whole PDF arrives through multipart');
+  // saved signature -> only the client signs
+  assert.equal(pl.recipients.length, 1);
+  const r = pl.recipients[0];
+  assert.deepEqual([r.name, r.email, r.role, r.signingOrder], ['Nathan', 'nathan@example.com', 'SIGNER', 1]);
+  assert.deepEqual(r.fields.map((f) => f.type), ['SIGNATURE', 'DATE']);
+  // percent of the page, from the same layout anchors the PDF was drawn with
+  const { anchors, pages } = (await import('../../src/core/contracts.js')).renderContractPdf(ctx.store.get('contracts', c.id).data, ctx.store.getSetting('business'), {});
+  const a = anchors.find((x) => x.name === 'client_signature');
+  const sig = r.fields[0];
+  assert.equal(sig.page, a.page);
+  assert.equal(sig.page, pages.length, 'signature is on the last page');
+  assert.ok(Math.abs(sig.positionX - (a.x / KBContract.PAGE_W) * 100) < 0.01);
+  assert.ok(Math.abs(sig.positionY - (a.y / KBContract.PAGE_H) * 100) < 0.01);
+  assert.ok(sig.width > 20 && sig.width < 60 && sig.height > 1 && sig.height < 6, JSON.stringify(sig));
+  assert.equal(dm.lastDistribute.envelopeId, sent.id);
+
+  const after1 = ctx.store.get('contracts', c.id);
+  assert.equal(after1.status, 'sent');
+  assert.equal(after1.esign_provider, 'documenso');
+  assert.equal(ctx.store.get('jobs', job.id).stage, 'contract_sent');
+
+  assert.equal(await checkSignature(ctx, c.id), 'sent');
+  dm.open(sent.id);
+  assert.deepEqual(await checkAllPending(ctx), ['opened']);
+  dm.complete(sent.id);
+  assert.equal(await checkSignature(ctx, c.id), 'completed');
+  const after = ctx.store.get('contracts', c.id);
+  assert.equal(after.status, 'signed');
+  assert.match(after.signed_pdf_path, /_SIGNED\.pdf$/);
+  assert.equal(fs.readFileSync(path.join(dir, after.signed_pdf_path), 'utf8'), '%PDF-1.7 documenso signed copy');
+  assert.ok(fs.existsSync(path.join(dir, path.dirname(after.signed_pdf_path), 'Signature audit log.pdf')));
+  assert.deepEqual(await checkAllPending(ctx), [], 'signed contracts are not checked again');
+});
+
+test('Documenso without a saved signature: you sign first, links only (no email)', async () => {
+  const { ctx, job } = await setup();
+  ctx.store.setSetting('business', { ...ctx.store.getSetting('business'), email: 'Kevin@KBSP.example' });
+  const c = createContract(ctx.store, job, 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  const sent = await sendForSignature(ctx, c.id, { sendEmail: false });
+  const pl = mock.state.documenso.lastPayload;
+  assert.equal(pl.meta.distributionMethod, 'NONE');
+  assert.equal(pl.meta.signingOrder, 'SEQUENTIAL');
+  assert.deepEqual(pl.recipients.map((x) => [x.signingOrder, x.email]), [[1, 'kevin@kbsp.example'], [2, 'nathan@example.com']]);
+  assert.equal(pl.recipients[0].fields[0].type, 'SIGNATURE');
+  assert.ok(pl.recipients[0].fields[0].positionY < pl.recipients[1].fields[0].positionY || pl.recipients[0].fields[0].page !== pl.recipients[1].fields[0].page);
+  assert.equal(mock.state.documenso.lastDistribute.meta.distributionMethod, 'NONE');
+  assert.ok(sent.ownerLink && sent.link && sent.ownerLink !== sent.link);
+  const env = mock.state.documenso.envelopes.get(sent.id);
+  assert.equal(sent.link, `https://sign.test/sign/${env.recipients[1].token}`);
+});
+
+test('Documenso: a client with no email can still get a link', async () => {
+  const { ctx, client, job } = await signatureSetup();
+  ctx.store.patch('clients', client.id, { email: '' });
+  const c = createContract(ctx.store, job, 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  await assert.rejects(sendForSignature(ctx, c.id, { sendEmail: true }), /Add the client's email/);
+  const sent = await sendForSignature(ctx, c.id, { sendEmail: false });
+  assert.equal(mock.state.documenso.lastPayload.recipients[0].email, '');
+  assert.ok(sent.link);
+});
+
+test('weather, place search and sun times', async () => {
+  const { ctx } = await setup();
+  const places = await geocode(ctx, 'Bolsa Chica');
+  assert.equal(places[0].lat, 33.695);
+  const f = await forecast(ctx, { lat: places[0].lat, lng: places[0].lng, date: '2026-12-08', time: '16:30' });
+  assert.equal(f.tempMax, 68);
+  assert.equal(f.rainChance, 10);
+  assert.equal(f.atHour.temp, 64);
+  const sun = sunSummary('2026-12-08', 33.695, -118.045);
+  assert.match(sun.sunsetText, /^4:4\d PM$/);
+});

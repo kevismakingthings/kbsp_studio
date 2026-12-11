@@ -1,0 +1,38 @@
+[package]
+name = "kbsp-studio"
+version = "1.2.0"
+description = "KBSP Studio"
+authors = ["kev_bot's shots! photography"]
+edition = "2021"
+
+[lib]
+name = "kbsp_studio_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+gethostname = "0.5"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+keyring = { version = "3", features = ["apple-native", "sync-secret-service", "crypto-rust"] }
+dirs = "6"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

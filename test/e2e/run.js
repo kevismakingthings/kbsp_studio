@@ -1,0 +1,402 @@
+// End-to-end: drives the real UI in a browser against the node host bridge and mock services.
+// A full booking: connections, inquiry, contract, e-signature, payment, calendar sync, socials,
+// CSV export. Run: npm run test:e2e   (screenshots: SHOTS=dir npm run test:e2e)
+// To use a real Documenso server instead of the mock (it signs as the client in a second tab):
+//   DOCUMENSO_URL=http://localhost:3000 DOCUMENSO_TOKEN=api_... npm run test:e2e
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { startBridge } from '../bridge-server.js';
+import { signOnDocumenso } from '../support/documenso-sign.js';
+
+function loadPlaywright() {
+  const tries = [process.cwd() + '/', ...(process.env.NODE_PATH || '').split(':').filter(Boolean).map((p) => p + '/')];
+  for (const t of tries) { try { return createRequire(t)('playwright'); } catch { /* next */ } }
+  throw new Error('Playwright not found: npm i -D playwright, or set NODE_PATH to a global install.');
+}
+const { chromium } = loadPlaywright();
+
+const SHOTS = process.env.SHOTS;
+const LIVE = process.env.DOCUMENSO_URL ? { url: process.env.DOCUMENSO_URL.replace(/\/+$/, ''), token: process.env.DOCUMENSO_TOKEN } : null;
+const tmp = (p) => fs.mkdtempSync(path.join(os.tmpdir(), p));
+const configDir = tmp('kbsp-e2e-cfg-');
+const dataDir = tmp('kbsp-e2e-data-');
+const outDir = tmp('kbsp-e2e-out-');
+const bridge = await startBridge({ configDir, mock: true });
+const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
+const page = await browser.newPage({ viewport: { width: 1320, height: 860 } });
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+
+const steps = [];
+async function step(name, fn) {
+  const t = Date.now();
+  try {
+    await fn();
+    steps.push(`ok   ${name} (${Date.now() - t}ms)`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `${String(steps.length).padStart(2, '0')}-${name.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}.png`) });
+  } catch (e) {
+    steps.push(`FAIL ${name}: ${e.message}`);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `FAIL-${name.replace(/[^a-z0-9]+/gi, '-')}.png`) }).catch(() => {});
+    throw e;
+  }
+}
+const toast = (text) => page.locator('.toast', { hasText: text }).first().waitFor({ timeout: 10000 });
+const nav = (n) => page.click(`.nav:has-text("${n}")`);
+const db = (sql) => page.evaluate((q) => window.__kbsp.session.store.all(q), sql);
+const control = (what, body) => fetch(`${bridge.url}/__test/${what}`, body ? { method: 'POST', body: JSON.stringify(body) } : {}).then((r) => r.json());
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The input of the field with exactly this label (inside an open dialog when there is one).
+const fieldInput = async (label) => {
+  const root = (await page.locator('.modal').count()) ? page.locator('.modal') : page.locator('.main');
+  return root.locator('label.field', { has: page.locator('.field-label', { hasText: new RegExp(`^${esc(label)}$`) }) }).locator('input, select, textarea').first();
+};
+const shootDate = (() => { const d = new Date(); d.setDate(d.getDate() + 5); return d.toISOString().slice(0, 10); })();
+
+let failed = false;
+try {
+  await step('setup', async () => {
+    await page.goto(bridge.url);
+    await page.waitForSelector('.setup-card');
+    await page.locator('.setup-card input').first().fill(dataDir);
+    await page.click('text=Open studio');
+    await page.waitForSelector('.sidebar');
+    assert.ok(fs.existsSync(path.join(dataDir, 'studio.db')), 'database file created');
+    assert.ok(fs.existsSync(path.join(dataDir, 'studio.lock')), 'lock file created');
+  });
+
+  await step('connect services', async () => {
+    const mock = await control('mock');
+    await nav('Settings');
+    await page.click('.tab:has-text("Connections")');
+    // E-signature: Documenso is the default; self-hosted address pointing at the mock
+    const es = page.locator('.card', { hasText: 'E-signature' });
+    const svc = es.locator('label.field', { hasText: 'Service' }).locator('select');
+    assert.equal(await svc.inputValue(), 'documenso');
+    await svc.selectOption('docuseal'); // the other service's form swaps in, then back
+    await es.locator('label.field', { hasText: 'API key' }).waitFor();
+    await svc.selectOption('documenso');
+    assert.equal(await es.locator('label.field', { hasText: 'Server' }).first().locator('select').inputValue(), 'self');
+    await es.locator('label.field', { hasText: 'Server address' }).locator('input').fill(LIVE ? LIVE.url : mock.documensoBase + '/api/v2');
+    await es.locator('label.field', { hasText: 'API token' }).locator('input').fill(LIVE ? LIVE.token : mock.documensoToken);
+    await es.locator('button:has-text("Save & test")').click();
+    await toast('Documenso works');
+    await es.locator('.pill:has-text("Connected")').waitFor();
+    if (SHOTS) await es.screenshot({ path: path.join(SHOTS, 'e-signature-settings.png') });
+    // Google
+    const g = page.locator('.card', { hasText: 'Google Calendar' }).first();
+    await g.locator('label.field', { hasText: 'OAuth client ID' }).locator('input').fill('cid.apps.googleusercontent.com');
+    await g.locator('input[type=password]').fill('secret');
+    await g.locator('button:has-text("Connect")').click();
+    await toast('Google Calendar connected');
+    // Instagram
+    // Instagram: a Unified login system-user token (what new Meta apps give)
+    const ig = page.locator('.card').filter({ has: page.locator('.card-head h3', { hasText: /^Instagram/ }) });
+    await ig.locator('input[type=password]').fill(mock.fbToken);
+    await ig.locator('button:has-text("Connect")').click();
+    await toast('Instagram connected');
+    await ig.locator('text=@kev_bots_shots').waitFor();
+    assert.match(await ig.innerText(), /doesn’t expire/);
+    // Google reviews
+    const rv = page.locator('.card', { hasText: 'Google reviews' }).first();
+    await rv.locator('input[type=password]').fill('PLACESKEY');
+    await rv.locator('button:has-text("Find my business")').click();
+    await rv.locator('.place-results button').first().click();
+    await toast('Google reviews connected');
+    await page.waitForSelector('.card:has-text("Google reviews") .pill-good');
+    assert.equal((await page.locator('.pill-good', { hasText: 'Connected' }).count()), 4);
+  });
+
+  await step('signature', async () => {
+    await page.click('.tab:has-text("Business")');
+    const pad = page.locator('.sig-pad');
+    const b = await pad.boundingBox();
+    await page.mouse.move(b.x + 30, b.y + 80);
+    await page.mouse.down();
+    for (let i = 0; i <= 20; i++) await page.mouse.move(b.x + 30 + i * 15, b.y + 80 - Math.sin(i / 2) * 30);
+    await page.mouse.up();
+    await page.click('text=Use this signature');
+    await page.waitForSelector('.sig-current img');
+  });
+
+  let jobId;
+  await step('new inquiry', async () => {
+    await page.click('.sidebar button:has-text("New inquiry")');
+    await (await fieldInput('Name')).fill('Nathan Park');
+    await (await fieldInput('Shoot type')).selectOption('proposal');
+    await (await fieldInput('Phone, email or @instagram')).fill('nathan@example.com');
+    await (await fieldInput('Rough date')).fill(shootDate);
+    await (await fieldInput('Time (optional)')).fill('16:30');
+    await page.click('.modal button:has-text("Add inquiry")');
+    await page.waitForSelector('text=Nathan Park');
+    [{ id: jobId }] = await db("select id from jobs");
+    assert.ok(jobId);
+  });
+
+  await step('pick package and location', async () => {
+    await (await fieldInput('Package')).selectOption({ label: 'Proposal · $300' });
+    const loc = await fieldInput('Location');
+    await loc.fill('Crystal Cove State Park');
+    await loc.press('Enter');
+    await page.click('button:has-text("Find on map")');
+    await page.locator('.place-results button').first().click();
+    await toast('Location pinned');
+  });
+
+  await step('contract', async () => {
+    await page.click('button:has-text("Create contract")');
+    await page.waitForSelector('.page-svg svg');
+    const text = await page.locator('.pages').innerText();
+    assert.match(text, /Nathan Park/);
+    assert.match(text, /\$300/);
+    assert.match(text, /\$120/); // 40% retainer
+    await page.locator('[data-field="location"]').fill('Crystal Cove State Park, Laguna Beach');
+    await page.waitForTimeout(500);
+    assert.match(await page.locator('.pages').innerText(), /Laguna Beach/);
+    await page.click('button:has-text("Save PDF & mark sent")');
+    await toast('Saved KBSP_CONTRACT_');
+    const files = fs.readdirSync(path.join(dataDir, 'Clients', 'Nathan Park'), { recursive: true }).map(String);
+    assert.ok(files.some((f) => /KBSP_CONTRACT_NATHAN.*\.pdf$/i.test(f)), 'contract PDF in the client folder: ' + files);
+    await page.click('button:has-text("Back to job")');
+  });
+
+  await step('e-signature', async () => {
+    await page.click('button:has-text("Send for e-signature")');
+    await page.click('.modal button:has-text("Send")');
+    await page.waitForSelector('.modal >> text=Documenso emails nathan@example.com a link to sign');
+    const link = await page.locator('.modal input[readonly]').inputValue();
+    assert.ok(link.startsWith(LIVE ? LIVE.url + '/sign/' : 'https://sign.test/sign/'), link);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'e-signature-sent.png') });
+    await page.click('.modal button:has-text("Done")');
+    const [c] = await db('select esign_id, esign_provider from contracts');
+    assert.equal(c.esign_provider, 'documenso');
+    if (LIVE) await signOnDocumenso(browser, link, { shots: SHOTS && path.join(SHOTS, 'documenso') });
+    else await control('documenso-complete', { id: c.esign_id });
+    // a real server seals the PDF in the background, so it can take a moment
+    for (let i = 0; ; i++) {
+      await page.click('button:has-text("Check status")');
+      const t = await page.locator('.toast', { hasText: 'Status:' }).last().innerText({ timeout: 15000 });
+      if (/completed/.test(t)) break;
+      if (i > 20) throw new Error('Never completed: ' + t);
+      await page.waitForTimeout(1500);
+    }
+    const [c2] = await db('select status, signed_pdf_path from contracts');
+    assert.equal(c2.status, 'signed');
+    assert.ok(fs.existsSync(path.join(dataDir, c2.signed_pdf_path)), 'signed PDF downloaded');
+    assert.match(c2.signed_pdf_path, /KBSP_CONTRACT_NATHAN_PARK_PROPOSAL_SIGNED\.pdf$/);
+    assert.ok(fs.existsSync(path.join(dataDir, path.dirname(c2.signed_pdf_path), 'Signature audit log.pdf')), 'audit log saved');
+  });
+
+  await step('retainer payment and receipt', async () => {
+    const row = page.locator('tr', { hasText: 'Retainer' });
+    await row.locator('button:has-text("Record")').click();
+    await (await fieldInput('Method')).selectOption('Zelle');
+    await page.click('.modal button:has-text("Save")');
+    await page.waitForSelector('tr:has-text("Retainer") >> text=Zelle');
+    await page.locator('tr', { hasText: 'Retainer' }).locator('button:has-text("Make receipt")').click();
+    await toast('Receipt saved');
+    const [j] = await db(`select stage from jobs where id='${jobId}'`);
+    assert.equal(j.stage, 'booked');
+  });
+
+  await step('calendar and google sync', async () => {
+    await nav('Calendar');
+    await page.locator('.fc-event', { hasText: 'Nathan Park' }).first().waitFor();
+    await page.click('button:has-text("Sync Google")');
+    await toast('Google Calendar synced');
+    const gEvents = [...bridge.mocks.state.google.events.values()];
+    assert.ok(gEvents.some((e) => /Nathan Park/.test(e.summary) && e.start.dateTime && e.start.dateTime.startsWith(shootDate)), 'shoot pushed to Google');
+    await page.click('.fc-timeGridWeek-button');
+    await page.waitForTimeout(300);
+  });
+
+  await step('payments page and csv', async () => {
+    await nav('Payments');
+    await page.waitForSelector('text=Still to collect');
+    assert.match(await page.locator('.tile', { hasText: 'Still to collect' }).innerText(), /\$180/);
+    assert.match(await page.locator('.tile', { hasText: 'Collected in' }).innerText(), /\$120/);
+    const out = path.join(outDir, 'payments.csv');
+    await control('dialog', out);
+    await page.click('button:has-text("Export CSV")');
+    await page.click('.menu button:has-text("Payments received")');
+    await toast('Saved payments.csv');
+    const csv = fs.readFileSync(out, 'utf8');
+    assert.match(csv, /Nathan Park.*retainer,Zelle,120/);
+  });
+
+  await step('socials', async () => {
+    await nav('Socials');
+    await page.click('button:has-text("Update Instagram")');
+    await toast('Instagram updated');
+    assert.match(await page.locator('.tile', { hasText: 'Instagram followers' }).innerText(), /2,431/);
+    assert.match(await page.locator('.tile', { hasText: 'Google rating' }).innerText(), /★/);
+    await page.click('.tab:has-text("Posts")');
+    await page.waitForSelector('table');
+    await page.click('.tab:has-text("Plan")');
+    await page.waitForSelector('text=Planned posts');
+    await page.click('.tab:has-text("Reviews")');
+    await page.waitForSelector('text=Kevin was amazing!');
+  });
+
+  await step('today and pipeline', async () => {
+    await nav('Today');
+    await page.locator('.week-shoot', { hasText: 'Nathan Park' }).waitFor();
+    await nav('Pipeline');
+    await page.locator('.kcol', { hasText: 'Booked' }).locator('.kcard', { hasText: 'Nathan Park' }).waitFor();
+  });
+
+  await step('to-do and home assistant', async () => {
+    const mock = await control('mock');
+    const LIST = 'todo.kev_bot_s_shots';
+    await control('ha-list', { id: LIST, name: "KEV_BOT'S SHOTS!", features: 103, items: [{ summary: 'Arrange call w/ Nathan' }, { summary: 'Finish editing S + R wedding', due: '2026-12-20T12:00:00-08:00' }] });
+    await control('ha-list', { id: 'todo.shopping_list', name: 'Shopping List', features: 127 });
+    // a to-do of my own before connecting
+    await nav('To-do');
+    await page.locator('.todo', { hasText: 'Confirm time & spot with Nathan' }).waitFor();
+    assert.equal(await page.locator('.todo', { hasText: 'Confirm time & spot with Nathan' }).locator('.todo-tag', { hasText: 'auto' }).count(), 1);
+    await page.fill('input[aria-label="New to-do"]', 'Charge camera batteries');
+    await page.press('input[aria-label="New to-do"]', 'Enter');
+    await page.locator('.todo', { hasText: 'Charge camera batteries' }).waitFor();
+    // connect: Settings card -> guide link opens Help at the right section, then back
+    await page.click('button:has-text("Connect Home Assistant")');
+    const ha = page.locator('.card', { hasText: 'Home Assistant to-do list' });
+    await ha.locator('button:has-text("How to set this up")').click();
+    await page.locator('.help-page h3#to-do-list-home-assistant').waitFor();
+    await page.waitForFunction(() => { const r = document.querySelector('#to-do-list-home-assistant').getBoundingClientRect(); return r.top >= 0 && r.top < 200; });
+    assert.equal(await page.locator('.help-toc a.active').innerText(), 'To-do list (Home Assistant)');
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'help-home-assistant.png') });
+    await nav('Settings');
+    await page.click('.tab:has-text("Connections")');
+    await ha.locator('label.field', { hasText: 'Home Assistant address' }).locator('input').fill(mock.haBase);
+    await ha.locator('label.field', { hasText: 'Long-lived access token' }).locator('input').fill(mock.haToken);
+    await ha.locator('button:has-text("Save & test")').click();
+    await toast('Home Assistant works');
+    await ha.locator('.pill:has-text("Connected")').waitFor();
+    assert.equal(await ha.locator('select[aria-label="Home Assistant list"]').inputValue(), LIST, 'picked the shots list');
+    if (SHOTS) await ha.screenshot({ path: path.join(SHOTS, 'home-assistant-settings.png') });
+    // one list, both ways
+    let items = await control('ha-items', { id: LIST });
+    const names = items.map((i) => i.summary);
+    for (const n of ['Charge camera batteries', 'Confirm time & spot with Nathan', 'Deliver gallery to Nathan', 'Arrange call w/ Nathan']) assert.ok(names.includes(n), `${n} in HA: ${names}`);
+    await nav('To-do');
+    await page.locator('.todo', { hasText: 'Finish editing S + R wedding' }).waitFor();
+    assert.ok((await page.locator('.ha-state').innerText()).includes("KEV_BOT'S SHOTS!"));
+    // checked off in the app -> completed in HA (a few seconds later)
+    await page.locator('.todo', { hasText: 'Charge camera batteries' }).locator('input[type=checkbox]').click();
+    await page.locator('.todo', { hasText: 'Charge camera batteries' }).waitFor({ state: 'detached' }); // moves to Done
+    const charge = items.find((i) => i.summary === 'Charge camera batteries');
+    for (let i = 0; i < 40 && (await control('ha-items', { id: LIST })).find((x) => x.uid === charge.uid).status !== 'completed'; i++) await page.waitForTimeout(250);
+    assert.equal((await control('ha-items', { id: LIST })).find((x) => x.uid === charge.uid).status, 'completed');
+    // added in Vikunja -> shows up after Sync now
+    await control('ha-add', { id: LIST, item: { summary: 'Rent the 70-200 for Saturday' } });
+    await page.click('.ha-state button:has-text("Sync now")');
+    await page.locator('.todo', { hasText: 'Rent the 70-200 for Saturday' }).waitFor();
+    // edit one in the app: notes and job
+    await page.locator('.todo', { hasText: 'Arrange call w/ Nathan' }).locator('.todo-main').click();
+    await (await fieldInput('Notes')).fill('Ask about the ring box');
+    await (await fieldInput('Job')).selectOption({ index: 1 });
+    await page.locator('.modal button:has-text("Done")').click();
+    await page.locator('.todo', { hasText: 'Arrange call w/ Nathan' }).locator('.todo-job').waitFor();
+    const [t] = await db("select notes, job_id from tasks where title = 'Arrange call w/ Nathan'");
+    assert.equal(t.notes, 'Ask about the ring box');
+    assert.ok(t.job_id);
+    await page.click('.ha-state button:has-text("Sync now")');
+    const callItem = async () => (await control('ha-items', { id: LIST })).find((i) => i.summary.startsWith('Arrange call'));
+    for (let i = 0; i < 40 && !(await callItem()).description; i++) await page.waitForTimeout(250);
+    const call = await callItem();
+    assert.equal(call.description, 'Ask about the ring box');
+    assert.equal(call.summary, 'Arrange call w/ Nathan', 'already names the client: no suffix');
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'todo.png') });
+  });
+
+  await step('help page', async () => {
+    await nav('Help & setup');
+    await page.locator('.help-body h2#install').waitFor();
+    // the version shows in the sidebar and on the Help page
+    const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    assert.equal((await page.locator('.sidebar .app-version').textContent()).trim(), `Version ${version}`);
+    assert.ok((await page.locator('.page-head').textContent()).includes(`version ${version}`));
+    assert.ok(await page.locator('.help-toc a', { hasText: 'Running Documenso on your Proxmox server' }).count());
+    await page.locator('.help-toc a', { hasText: 'Running Documenso on your Proxmox server' }).click();
+    await page.waitForFunction(() => { const r = document.querySelector('#running-documenso-on-your-proxmox-server').getBoundingClientRect(); return r.top >= 0 && r.top < 200; });
+    await page.locator('#running-documenso-on-your-proxmox-server ~ .code .copy-code').first().click();
+    await toast('Copied');
+    // links to the web go through the host (the system browser), not the app window
+    const before = (await control('opened')).length;
+    await page.locator('.help-body a[href^="https://github.com/documenso"]').first().click();
+    await page.waitForTimeout(200);
+    assert.ok(page.url().startsWith(bridge.url), 'stayed in the app');
+    const opened = await control('opened');
+    assert.ok(opened.length > before && /github\.com\/documenso/.test(opened.at(-1).target), JSON.stringify(opened.at(-1)));
+    // Settings cards no longer carry their own copies of the steps
+    await nav('Settings');
+    await page.click('.tab:has-text("Connections")');
+    assert.equal(await page.locator('details.steps').count(), 0);
+  });
+
+  await step('template editor', async () => {
+    await nav('Contracts');
+    await page.click('.tab:has-text("Templates")');
+    await page.waitForSelector('.page-svg svg');
+    await page.locator('.editor-form select').first().selectOption('wedding');
+    await page.waitForTimeout(300);
+    assert.match(await page.locator('.pages').innerText(), /WEDDING/i);
+  });
+
+  await step('data and backups', async () => {
+    await nav('Settings');
+    await page.click('.tab:has-text("Data & backups")');
+    await page.click('button:has-text("Back up now")');
+    await toast('Backed up');
+    assert.ok(fs.readdirSync(path.join(dataDir, 'Backups')).length >= 1);
+  });
+
+  await step('app updates', async () => {
+    // nothing new: Settings says so
+    await nav('Settings');
+    await page.click('.tab:has-text("Updates")');
+    await page.click('.card:has(h3:text-is("Updates")) button:has-text("Check now")');
+    await page.waitForSelector('text=You have the latest version.');
+    assert.equal(await page.locator('.update-badge').count(), 0);
+    // a new version: a background check installs it by itself, and the sidebar offers a restart
+    await control('update', { available: { version: '9.9.9', notes: 'New: faster calendar' } });
+    await page.evaluate(() => window.__kbsp.updater.check({ quiet: true }));
+    await page.locator('.sidebar .update-badge button:has-text("Restart to update")').waitFor();
+    await page.waitForSelector('.update-box >> text=New: faster calendar');
+    assert.equal((await control('update')).installed, '9.9.9');
+    // "What's new" opens the release page in the browser
+    await page.click('.update-box button:has-text("What\'s new")');
+    await page.waitForTimeout(200);
+    assert.match((await control('opened')).at(-1).target, /github\.com\/kevismakingthings\/kbsp_studio\/releases\/tag\/v9\.9\.9/);
+    // restart saves, closes the data folder (lock released), then relaunches
+    await page.click('.update-box button:has-text("Restart now")');
+    await page.waitForFunction(() => fetch('/__test/update').then((r) => r.json()).then((u) => u.relaunched === 1));
+    await control('update', { available: null });
+    await page.reload();
+    await page.waitForSelector('.sidebar');
+  });
+
+  await step('persists across restart', async () => {
+    await page.evaluate(() => window.__kbsp.session.close());
+    await page.reload();
+    await page.waitForSelector('.sidebar');
+    const [n] = await db('select count(*) as n from jobs');
+    assert.equal(n.n, 1);
+  });
+
+  const real = errors.filter((e) => !/favicon|Failed to load resource: the server responded with a status of 404/.test(e));
+  assert.deepEqual(real, [], 'no console errors');
+} catch (e) {
+  failed = true;
+  console.error(e);
+} finally {
+  console.log(steps.join('\n'));
+  if (errors.length) console.log('console errors:\n  ' + errors.join('\n  '));
+  await browser.close();
+  await bridge.close();
+}
+console.log(failed ? '\nE2E FAILED' : `\nE2E passed (${steps.length} steps)`);
+process.exit(failed ? 1 : 0);
