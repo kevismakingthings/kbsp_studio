@@ -626,6 +626,7 @@ pub fn run() {
             photos::photos_scan,
             photos::photos_list,
             photos::photos_mkdir,
+            photos::photos_rename,
             photos::photos_open,
             photos::photos_eject,
             photos::photos_copy_start,

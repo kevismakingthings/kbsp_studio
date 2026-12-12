@@ -19,6 +19,7 @@ export const TABLES = {
     shot_list: 'text', gear_list: 'text', second_shooter: 'text', notes: 'text', tentative: 'int',
     reschedule_count: 'int', delivery_due_manual: 'int',
     photos_dir: 'text', imported_at: 'text', raw_count: 'int', edit_count: 'int',
+    photo_folder: 'text', photo_folder_keep: 'text', deliver_count: 'int',
   },
   contracts: {
     job_id: 'text', template_id: 'text', data: 'json', status: 'text', pdf_path: 'text', signed_pdf_path: 'text',

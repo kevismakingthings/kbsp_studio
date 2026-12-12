@@ -14,7 +14,7 @@ import { Payments } from './views/Payments.jsx';
 import { Socials } from './views/Socials.jsx';
 import { Messages } from './views/Messages.jsx';
 import { ImportPhotos, useCardWatcher, CardBanner } from './views/Photos.jsx';
-import { autoClientFolders, getPhotoPrefs, library } from './core/photos.js';
+import { autoJobFolders, getPhotoPrefs, library } from './core/photos.js';
 import { Settings } from './views/Settings.jsx';
 import { TodoPage } from './views/Todo.jsx';
 import { Help } from './views/Help.jsx';
@@ -169,14 +169,14 @@ function Shell({ host, session }) {
     return () => { off(); clearTimeout(t); };
   }, [store, syncIntegrations]);
 
-  // New clients get raws/edits folders in the photo library (when it's set up on this computer).
+  // Booked shoots get their folders in the photo library (when it's set up on this computer).
   useEffect(() => {
     if (!host.photos) return undefined;
     let t;
-    const run = () => autoClientFolders(ctx).catch((e) => console.warn('photo folders', e));
+    const run = () => autoJobFolders(ctx).catch((e) => console.warn('photo folders', e));
     run();
     const off = store.on('change', (e) => {
-      if (!e.tables || !e.tables.includes('clients')) return;
+      if (!e.tables || !(e.tables.includes('jobs') || e.tables.includes('settings'))) return;
       clearTimeout(t);
       t = setTimeout(run, 1500);
     });

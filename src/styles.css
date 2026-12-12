@@ -577,10 +577,12 @@ button.update-badge { display: block; margin: 0 0 6px; font-size: 11.5px; font-w
 .banner-good { background: var(--good-soft); color: var(--good); border-color: transparent; }
 .banner-card { display: flex; align-items: center; gap: 10px; background: var(--accent-soft); border-color: transparent; color: var(--ink); }
 .banner-card span { flex: 1; }
-.photo-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.photo-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .photo-counts > div { background: var(--surface-2); border-radius: var(--radius-sm); padding: 10px 12px; display: grid; }
 .photo-counts b { font-size: 22px; font-weight: 680; font-variant-numeric: tabular-nums; }
 .photo-counts span { color: var(--muted); font-size: 12px; }
 .mono-path { font-family: var(--mono); overflow-wrap: anywhere; margin: 0; }
 .warn-text { color: var(--warn); }
 @media (max-width: 760px) { .import-day-body { grid-template-columns: 1fr; } }
+.import-day.personal { border-style: dashed; }
+.photo-rename { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

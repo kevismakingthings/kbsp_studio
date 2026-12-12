@@ -21,7 +21,7 @@ What it does:
 - **Socials.**
   - Instagram followers, reach and post stats, and Google rating and reviews.
   - A posting plan that respects each client’s posting permission (proposals wait until the engagement is announced).
-- **Photos.** Your Syncthing photo folder gets a raws folder and an edits folder for every client, with a folder per shoot. A memory card imports in one step: photos are sorted by shoot, verified, and backed up, and you're told when the card is safe to format.
+- **Photos.** Every booked shoot gets a numbered folder in your Syncthing clients folder, with RAWS, EDITS and DELIVER inside. A memory card imports in one step: photos are sorted by shoot (personal photos stay on the card or go to your personal folder), verified and backed up, and you're told when the card is safe to format.
 - **To-do.** Your to-dos and the app's automatic ones for each job, in one list that syncs both ways with a Home Assistant to-do list (including one backed by Vikunja).
 
 This guide is also in the app, under **Help & setup**.
@@ -356,34 +356,40 @@ In Settings → Connections → E-signature you can switch to [DocuSeal](https:/
 
 ## Photo library
 
-KBSP Studio can manage the photo folder that Syncthing keeps the same on your Mac and your PC. It makes a folder for each client and imports memory cards straight into the right shoot's folder. It never deletes or overwrites a photo.
+KBSP Studio can manage the clients folder that Syncthing keeps the same on your Mac and your PC. Each shoot gets its own folder with three folders inside, and memory cards import straight into the right shoot. It never deletes or overwrites a photo.
 
 The layout:
 
 ```
-Photos/                       ← the folder Syncthing syncs
-  Raws/
-    Nathan Park/
-      2026-12-17 Proposal/    ← one folder per shoot
-        IMG_0001.CR3
-  Edits/
-    Nathan Park/
-      2026-12-17 Proposal/
+CLIENTS/                                  ← the folder you pick (synced with Syncthing)
+  2026/
+    5. RODRIGO + SHOKO WEDDING (11.21.26)/
+      RAWS/      ← imports from the card go here
+      EDITS/     ← your edits
+      DELIVER/   ← the finished photos for the gallery
 ```
+
+The shoot folder's name is made from the client's first name (and their partner's, from the client page), the shoot type and the shoot date. The number is the next one in that year's folder.
 
 ### Setting it up (on each computer)
 
 The folder is in a different place on each computer, so do this once on the Mac and once on the PC:
 
-1. Go to **Settings → Photos** and press **Choose…** next to **Library folder (this computer)**. Pick the synced folder, the one that holds your raws and edits folders.
-2. The app finds the raws and edits folders by name (for example `RAW`, `Raws`, `Edited` or `Edits`). Check that it picked the right ones, or type the names. They're made if they don't exist yet.
-3. Optional: pick a **backup folder**, for example on an external drive. Each import is copied there as well, in the same layout.
+1. Go to **Settings → Photos** and press **Choose…** next to **Clients folder (this computer)**. Pick your clients folder. If you pick the folder above it (the one with a `CLIENTS` folder in it), the `CLIENTS` folder is used.
+2. Optional: pick a **Personal photos** folder, for example `KEV_BOT.dcim/PERSONAL`. Personal photos from your cards can go there (sorted by date) instead of staying on the card.
+3. Optional: pick a **backup folder**, for example on an external drive. Each client import is copied there as well, in the same layout.
 4. Press **Save**.
-5. The first time only: press **Make folders for N existing clients**. A folder that already has the client's name is used as it is; the rest are made.
+5. The first time only: press **Find folders for N existing shoots**. A folder that's already there is linked to its shoot when it has the same name (apart from the number), or the shoot's date and the client's first name. New folders are made only for booked shoots still to come.
 
-From then on, every new client gets a folder in both Raws and Edits. Folder names are kept in the shared data, so the second computer uses the same names once Syncthing has caught up. If two clients have the same name, the second one's folder is called `Name (2)`.
+From then on, each shoot gets its folders as soon as it's **booked** (or, if you choose, as soon as it has a shoot date). An inquiry that never books doesn't take a number. Folder names are kept in the shared data, so the second computer uses the same folders once Syncthing has caught up.
 
-Under **Client folders** you can turn off the per-shoot folders or change their name. The name uses `{date}`, `{type}` (the job's title, or the shoot type), `{year}` and `{month}`.
+Under **Shoot folders** you can change:
+
+- the folder name. It uses `{n}`, `{NAMES}`, `{TYPE}`, `{yyyy}`, `{yy}`, `{mm}`, `{m}`, `{dd}` and `{d}`. `{names}` and `{type}` keep their capitals, and a `/` makes a folder. The default is `{yyyy}/{n}. {NAMES} {TYPE} ({mm}.{dd}.{yy})`.
+- the names of the three folders inside
+- the name of the personal photos folders
+
+**When a shoot moves.** If the shoot date, the type or the client's names change, the job's **Photos** card offers to rename the folder. It keeps the same number, and the photos inside come along. Press **Keep it** to leave the name as it is. To use a folder you made yourself, press **Link a folder…** (or **Use another folder…**).
 
 **Tell Syncthing to skip half-copied files.** While a file is copying, it's called `.IMG_0001.CR3.kbsp-part`. It's renamed when the copy is complete and verified. In Syncthing, open the folder's **Ignore Patterns** and add:
 
@@ -396,17 +402,22 @@ That way the other computer never gets a half-copied file.
 ### Importing a memory card
 
 1. Put the card in. A banner says a camera card was found (with a desktop notification if the app is in the background). Press **Import**. You can also press **Import photos** in the sidebar or **Ctrl+I** (**⌘I** on the Mac) at any time. **Another folder…** imports from any folder instead of a card, such as a second shooter's files.
-2. The card's photos are grouped by the day they were taken. Photos taken before 4 am count as the night before, so a wedding that runs past midnight stays together. Each day is matched to the job shot that day (marked ★). Change the match if it's wrong, choose **+ New client…** for a shoot that isn't in the app yet, or choose **Don't import this day**.
-3. Optional:
-   - A **subfolder** for the day, for example `Second shooter`.
+2. The card's photos are put into groups by when they were taken. Photos taken before 4 am count as the night before, so a wedding that runs past midnight stays together. A break of 2 hours or more starts a new group, so a personal walk in the morning and a shoot in the evening come out separate.
+3. Each group is matched to the shoot booked that day (marked ★):
+   - If the shoot has a start time, groups taken during its hours are matched (from an hour before, to 90 minutes after the coverage ends).
+   - Without a start time, the day's biggest group is matched.
+   - Everything else, like **personal photos**, is set to **Don't import (leave on the card)**.
+   - Change any group: pick a shoot, **Personal photos** (if you set a personal folder), **+ New client…** for a shoot that isn't in the app yet, or **Don't import**.
+4. Optional:
+   - A **subfolder** for a group, for example `Second shooter`.
    - **Leave JPEG twins of raws on the card**, if the camera shoots RAW+JPEG.
    - Leave out videos.
    - **Rename files**: the name uses `{date}`, `{client}`, `{first}`, `{type}` and `{original}`. Change it under Settings → Photos.
-4. The summary shows how many new files there are and whether they fit on the disk. Files that are already in the library are skipped, so importing the same card twice is safe. Press **Import**.
+5. The summary shows how many new files there are and whether they fit on the disk. Files that are already there are skipped, so importing the same card twice is safe. Press **Import**.
 
 Each file is copied to a temporary name, flushed to disk, read back and compared with the card, and only then given its real name. If a different file with the same name is already there, the new one gets `-2` added to its name.
 
-**When the card is safe to format.** The last screen says "you can format it in the camera" only if every file on the card is in the library (and the backup), with no errors. Otherwise it says **Don't format yet** and why: a day you skipped, JPEG twins left on the card, or a file that failed. The card is ejected when the import is done, unless you turn that off.
+**When the card is safe to format.** The last screen says "you can format it in the camera" only if every file on the card has been copied (to the library, the backup and the personal folder), with no errors. Otherwise it says **Don't format yet** and why: personal photos or a group you left on the card, JPEG twins, or a file that failed. The card is ejected when the import is done, unless you turn that off.
 
 After an import, the job:
 
@@ -414,7 +425,9 @@ After an import, the job:
 - gets the import in its timeline
 - has its "Import & back up …'s photos" to-do ticked off. That to-do appears the day before each shoot, for shoots from when the library was set up on.
 
-The job's **Photos** card shows how many raws and edits it has, and has buttons to open either folder or import more. Client pages have **Raws** and **Edits** buttons too.
+Personal photos are only copied: nothing about them is saved in the app.
+
+The job's **Photos** card shows how many raws, edits and finished photos it has, with a button for each folder. Client pages have a **Photos** button that opens their latest shoot's folder.
 
 ## Moving over from the Contract Editor
 
@@ -485,7 +498,7 @@ How it's put together:
   - the keychain
   - the Google sign-in redirect listener
   - dialogs and notifications
-  - the photo library: listing cards, verified copying (only into the library and backup folders, never deleting), free space and ejecting
+  - the photo library: listing cards, verified copying (only into the library, backup and personal folders, never deleting), free space and ejecting
 - **`src/core/`**: all the business logic, plain JS with no UI. That covers the SQLite database (sql.js), automation rules, contracts and receipts, CSV, and the integrations.
 - **`src/views/`**: React screens. **Help & setup** shows this README, so setup steps are written only here.
 - **`src/contract/`**: the contract layout engine, shared with the Contract Editor. It draws the same page as the on-screen SVG preview and as the jsPDF output.

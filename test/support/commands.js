@@ -52,7 +52,7 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
     return path.normalize(p);
   };
   const real = (p) => { let q = p; const rest = []; while (!fs.existsSync(q) && path.dirname(q) !== q) { rest.unshift(path.basename(q)); q = path.dirname(q); } return path.join(fs.realpathSync(q), ...rest); };
-  const roots = () => ['root', 'backup'].map((k) => cfg().photos && cfg().photos[k]).filter((r) => r && path.isAbsolute(r) && r.split('/').filter(Boolean).length >= 2).map(real);
+  const roots = () => ['root', 'backup', 'personal'].map((k) => cfg().photos && cfg().photos[k]).filter((r) => r && path.isAbsolute(r) && r.split('/').filter(Boolean).length >= 2).map(real);
   const within = (p, list) => list.some((r) => real(p) === r || real(p).startsWith(r + path.sep));
   const writable = (p) => {
     const q = cleanAbs(p);
@@ -232,6 +232,14 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
       return { exists: true, entries: names.filter((n) => !skipName(n)).sort().map((name) => { const st = fs.statSync(path.join(q, name)); return { name, isDir: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs }; }) };
     },
     photos_mkdir: ({ path: p }) => { fs.mkdirSync(writable(p), { recursive: true }); },
+    photos_rename: ({ from, to }) => {
+      const f = writable(from), t = writable(to);
+      if (!fs.existsSync(f) || !fs.statSync(f).isDirectory()) throw new Error("That folder isn't there: " + from);
+      if (roots().includes(real(f))) throw new Error("The library folder itself can't be renamed here.");
+      if (fs.existsSync(t)) throw new Error('There\'s already a folder called ' + to);
+      fs.mkdirSync(path.dirname(t), { recursive: true });
+      fs.renameSync(f, t);
+    },
     photos_open: ({ path: p }) => { const q = readable(p); if (!fs.existsSync(q)) throw new Error("That folder isn't there: " + p); opened.push({ kind: 'folder', target: q }); },
     photos_eject: ({ path: p }) => {
       const q = cleanAbs(p);

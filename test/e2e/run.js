@@ -25,9 +25,9 @@ const configDir = tmp('kbsp-e2e-cfg-');
 const dataDir = tmp('kbsp-e2e-data-');
 const outDir = tmp('kbsp-e2e-out-');
 const volumesDir = tmp('kbsp-e2e-vols-');
-const photoRoot = path.join(tmp('kbsp-e2e-lib-'), 'Photos');
-fs.mkdirSync(path.join(photoRoot, 'Raws'), { recursive: true });
-fs.mkdirSync(path.join(photoRoot, 'Edits'), { recursive: true });
+const photoShots = path.join(tmp('kbsp-e2e-lib-'), 'KEV_BOT.dcim', "KEV_BOT'S SHOTS!");
+const photoRoot = path.join(photoShots, 'CLIENTS');
+const personalRoot = path.join(path.dirname(photoShots), 'PERSONAL');
 const bridge = await startBridge({ configDir, mock: true, volumeDirs: [volumesDir] });
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const page = await browser.newPage({ viewport: { width: 1320, height: 860 } });
@@ -416,69 +416,78 @@ try {
   });
 
   await step('photo library and card import', async () => {
+    const [y, mo, d] = shootDate.split('-').map(Number);
+    const yy = String(y).slice(2), mm = String(mo).padStart(2, '0'), dd = String(d).padStart(2, '0');
+    fs.mkdirSync(path.join(photoRoot, String(y), `5. RODRIGO + SHOKO WEDDING (11.21.${yy})`, 'RAWS'), { recursive: true });
     await nav('Settings');
     await page.click('.tab:has-text("Photos")');
-    await control('dialog', photoRoot);
-    await page.click('button:has-text("Choose…")');
-    await page.locator('label.field', { hasText: 'Raws folder' }).locator('input').waitFor();
-    assert.equal(await page.locator('label.field', { hasText: 'Edits folder' }).locator('input').inputValue(), 'Edits');
+    await control('dialog', photoShots); // the folder above CLIENTS: its CLIENTS folder is used
+    await page.locator('label.field', { hasText: 'Clients folder' }).locator('button:has-text("Choose…")').click();
+    await toast('Using the CLIENTS folder');
+    assert.equal(await page.locator('label.field', { hasText: 'Clients folder' }).locator('input').inputValue(), photoRoot);
+    await control('dialog', personalRoot);
+    await page.locator('label.field', { hasText: 'Personal photos' }).locator('button:has-text("Choose…")').click();
+    await page.locator('label.field', { hasText: 'Personal photos' }).locator(`input[value="${personalRoot}"]`).waitFor();
     await page.click('.card button:has-text("Save")');
     await toast('Photo library saved');
     await page.locator('.card-head', { hasText: 'Photo library' }).locator('.pill', { hasText: 'Found' }).waitFor();
-    await page.click('button:has-text("Make folders for 2 existing clients")');
-    await toast('made 2');
-    assert.ok(fs.existsSync(path.join(photoRoot, 'Edits', 'Lena Ortiz')));
+    assert.match(await page.locator('label.field-wide', { hasText: 'Folder name' }).innerText(), /2026\/5\. RODRIGO \+ SHOKO WEDDING \(11\.21\.26\)/);
+    // Nathan's booked shoot gets the next number in its year, with RAWS / EDITS / DELIVER
+    const folder = path.join(photoRoot, String(y), `6. NATHAN PROPOSAL (${mm}.${dd}.${yy})`);
+    for (let i = 0; i < 50 && !fs.existsSync(path.join(folder, 'DELIVER')); i++) await page.waitForTimeout(100);
+    for (const sub of ['RAWS', 'EDITS', 'DELIVER']) assert.ok(fs.existsSync(path.join(folder, sub)), sub);
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'photo-settings.png'), fullPage: true });
 
-    // a memory card from Nathan's shoot (RAW+JPEG), with one photo already copied earlier
+    // a memory card: a personal walk in the morning, then Nathan's shoot (RAW+JPEG)
     const dcim = path.join(volumesDir, 'EOS_DIGITAL', 'DCIM', '100CANON');
     fs.mkdirSync(dcim, { recursive: true });
-    const [y, mo, d] = shootDate.split('-').map(Number);
-    for (let i = 1; i <= 4; i++) {
-      for (const ext of ['CR3', 'JPG']) {
-        const f = path.join(dcim, `IMG_000${i}.${ext}`);
-        fs.writeFileSync(f, Buffer.alloc(ext === 'CR3' ? 5000 + i : 1200 + i, i));
-        const t = new Date(y, mo - 1, d, 16, 30 + i);
-        fs.utimesSync(f, t, t);
-      }
-    }
+    const put = (name, size, h, m) => { const f = path.join(dcim, name); fs.writeFileSync(f, Buffer.alloc(size, 1)); const t = new Date(y, mo - 1, d, h, m); fs.utimesSync(f, t, t); };
+    put('IMG_0001.JPG', 900, 9, 5);
+    put('IMG_0002.JPG', 901, 9, 20);
+    for (let i = 3; i <= 6; i++) for (const ext of ['CR3', 'JPG']) put(`IMG_000${i}.${ext}`, ext === 'CR3' ? 5000 + i : 1200 + i, 16, 30 + i);
     await page.locator('.banner-card', { hasText: 'EOS_DIGITAL' }).waitFor({ timeout: 10000 });
     await page.click('.banner-card button:has-text("Import photos")');
     const modal = page.locator('.modal', { hasText: 'Import from EOS_DIGITAL' });
-    await modal.locator('.import-day').first().waitFor();
-    const sel = modal.locator('.import-day select');
-    assert.match(await sel.locator('option:checked').innerText(), /★ Nathan Park/);
+    await modal.locator('.import-day').nth(1).waitFor();
+    const groups = modal.locator('.import-day');
+    assert.equal(await groups.count(), 2);
+    assert.equal(await groups.nth(0).locator('select').inputValue(), '', 'the walk stays on the card');
+    assert.match(await groups.nth(0).innerText(), /Stays on the card/);
+    assert.match(await groups.nth(1).locator('select option:checked').innerText(), /★ Nathan Park/);
     await modal.locator('.import-summary', { hasText: '8 new files' }).waitFor();
     await modal.locator('label.check', { hasText: 'Leave JPEG twins' }).locator('input').check();
     await modal.locator('.import-summary', { hasText: '4 new files' }).waitFor();
-    assert.match(await modal.locator('.import-dest').innerText(), new RegExp(`Raws/Nathan Park/${shootDate} Proposal`));
+    assert.match(await groups.nth(1).locator('.import-dest').innerText(), new RegExp(`${y}/6\\. NATHAN PROPOSAL \\(${mm}\\.${dd}\\.${yy}\\)/RAWS`));
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'import-review.png') });
     await modal.locator('button:has-text("Import 4 files")').click();
     await modal.locator('.import-done', { hasText: '4 files copied' }).waitFor({ timeout: 15000 });
-    await modal.locator('.banner', { hasText: "Don't format EOS_DIGITAL yet" }).waitFor(); // the JPEGs stayed on the card
-    const dest = path.join(photoRoot, 'Raws', 'Nathan Park', `${shootDate} Proposal`);
-    assert.deepEqual(fs.readdirSync(dest).sort(), ['IMG_0001.CR3', 'IMG_0002.CR3', 'IMG_0003.CR3', 'IMG_0004.CR3']);
-    assert.ok(fs.existsSync(path.join(photoRoot, 'Edits', 'Nathan Park', `${shootDate} Proposal`)));
+    await modal.locator('.banner', { hasText: "Don't format EOS_DIGITAL yet" }).waitFor(); // the walk and the JPEGs stayed on the card
+    assert.deepEqual(fs.readdirSync(path.join(folder, 'RAWS')).sort(), ['IMG_0003.CR3', 'IMG_0004.CR3', 'IMG_0005.CR3', 'IMG_0006.CR3']);
+    assert.ok(!fs.existsSync(personalRoot));
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'import-done.png') });
     await modal.locator('button:has-text("Done")').click();
 
-    // again, everything: raws already there, JPEGs copied, card safe to format and ejected
+    // again, everything: the walk to the personal folder; card safe to format and ejected
     await page.click('.sidebar button:has-text("Import photos")');
     const m2 = page.locator('.modal', { hasText: 'Import from EOS_DIGITAL' });
-    await m2.locator('.import-summary', { hasText: '4 new files' }).waitFor();
+    await m2.locator('.import-day').nth(1).waitFor();
+    await m2.locator('.import-day').nth(0).locator('select').selectOption({ label: 'Personal photos → personal folder' });
+    await m2.locator('.import-summary', { hasText: '6 new files' }).waitFor();
     await m2.locator('.import-day .pill', { hasText: '4 already imported' }).waitFor();
-    await m2.locator('button:has-text("Import 4 files")').click();
+    await m2.locator('button:has-text("Import 6 files")').click();
     await m2.locator('.banner-good', { hasText: 'you can format it' }).waitFor({ timeout: 15000 });
     assert.deepEqual((await control('photo')).ejected, [path.join(volumesDir, 'EOS_DIGITAL')]);
+    assert.deepEqual(fs.readdirSync(path.join(personalRoot, String(y), `${y}-${mm}-${dd}`)).sort(), ['IMG_0001.JPG', 'IMG_0002.JPG']);
     await m2.locator('button:has-text("Go to job")').click();
 
     // the job: moved to Editing, photo counts, folders open
-    await page.locator('.card', { hasText: 'Photos' }).locator('.photo-counts', { hasText: '8' }).waitFor();
+    const card = page.locator('.card:has(.photo-counts)');
+    await card.locator('.photo-counts', { hasText: '8' }).waitFor();
     assert.equal(await page.locator('select[aria-label="Stage"]').inputValue(), 'editing');
-    await page.locator('.card', { hasText: 'Photos' }).locator('button:has-text("Edits")').click();
+    await card.getByRole('button', { name: 'DELIVER', exact: true }).click();
     let opened = [];
     for (let i = 0; i < 20 && !opened.length; i++) { opened = (await control('photo')).opened; if (!opened.length) await page.waitForTimeout(100); }
-    assert.deepEqual(opened, [path.join(photoRoot, 'Edits', 'Nathan Park', `${shootDate} Proposal`)]);
+    assert.deepEqual(opened, [path.join(folder, 'DELIVER')]);
     const open = await db(`SELECT id FROM tasks WHERE auto_key LIKE 'import:%' AND done_at IS NULL`);
     assert.equal(open.length, 0, 'no import to-do left open');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'job-photos.png') });

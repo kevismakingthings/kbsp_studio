@@ -86,7 +86,7 @@ fn clean_abs(p: &str) -> R<PathBuf> {
 /// bad setting can't open up "/" or a whole drive.
 pub fn roots_from_config(cfg: &Value) -> Vec<PathBuf> {
     let mut out = vec![];
-    for key in ["root", "backup"] {
+    for key in ["root", "backup", "personal"] {
         if let Some(s) = cfg.pointer(&format!("/photos/{key}")).and_then(|v| v.as_str()) {
             if let Ok(p) = clean_abs(s) {
                 if p.components().filter(|c| matches!(c, Component::Normal(_))).count() >= 2 {
@@ -355,6 +355,30 @@ pub fn photos_list(state: State<AppState>, path: String) -> R<Value> {
 #[tauri::command]
 pub fn photos_mkdir(state: State<AppState>, path: String) -> R<()> {
     fs::create_dir_all(writable(&state, &path)?).map_err(err)
+}
+
+/// Rename a shoot's folder (the shoot moved, or the client's name changed). Never replaces anything.
+pub fn rename_dir(from: &Path, to: &Path, roots: &[PathBuf]) -> R<()> {
+    let canon = fs::canonicalize(from).map_err(|_| format!("That folder isn't there: {}", from.display()))?;
+    if !canon.is_dir() {
+        return Err(format!("Not a folder: {}", from.display()));
+    }
+    if roots.iter().any(|r| *r == canon) {
+        return Err("The library folder itself can't be renamed here.".into());
+    }
+    if to.exists() {
+        return Err(format!("There's already a folder called {}", to.display()));
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(err)?;
+    }
+    fs::rename(from, to).map_err(err)
+}
+
+#[tauri::command]
+pub fn photos_rename(state: State<AppState>, from: String, to: String) -> R<()> {
+    let (f, t) = (writable(&state, &from)?, writable(&state, &to)?);
+    rename_dir(&f, &t, &roots_from_config(&config(&state)))
 }
 
 #[tauri::command]
@@ -714,6 +738,21 @@ mod tests {
         let dest3 = dir.path().join("lib/Raws/B/IMG_0001.CR3");
         assert_eq!(copy_one(&src, &dest3, true, &mut |_| false).unwrap_err(), "cancelled");
         assert!(fs::read_dir(dest3.parent().unwrap()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn renames_without_replacing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let a = root.join("2026/5. A WEDDING (11.21.26)");
+        fs::create_dir_all(a.join("RAWS")).unwrap();
+        fs::write(a.join("RAWS/x.CR3"), b"x").unwrap();
+        let b = root.join("2026/5. A WEDDING (11.28.26)");
+        rename_dir(&a, &b, &[root.clone()]).unwrap();
+        assert!(b.join("RAWS/x.CR3").exists() && !a.exists());
+        fs::create_dir_all(&a).unwrap();
+        assert!(rename_dir(&a, &b, &[root.clone()]).is_err(), "never replaces a folder");
+        assert!(rename_dir(&root, &root.join("x"), &[root.clone()]).is_err(), "not the library itself");
     }
 
     #[test]
