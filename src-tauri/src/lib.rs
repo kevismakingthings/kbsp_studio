@@ -9,6 +9,9 @@
 //   * API keys and tokens in the OS keychain (macOS Keychain / GNOME Keyring)
 //   * a one-shot local web server for Google sign-in (OAuth loopback redirect)
 //   * opening files, folders and links with the system apps
+//   * the photo library: memory cards, folders for each client, verified imports (photos.rs)
+
+mod photos;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
@@ -26,17 +29,19 @@ const KEYRING_SERVICE: &str = "KBSP Studio";
 const KEYRING_USER: &str = "secrets";
 
 #[derive(Default)]
-struct AppState {
+pub(crate) struct AppState {
     config_dir: PathBuf,
     data_dir: Mutex<Option<PathBuf>>,
     oauth_listeners: Mutex<HashMap<u16, TcpListener>>,
     oauth_cancelled: Mutex<HashSet<u16>>,
     secrets: Mutex<Option<SecretStore>>,
+    imports: Mutex<HashMap<String, std::sync::Arc<photos::ImportJob>>>,
+    picked_sources: Mutex<Vec<PathBuf>>,
 }
 
-type R<T> = Result<T, String>;
+pub(crate) type R<T> = Result<T, String>;
 
-fn err<E: std::fmt::Display>(e: E) -> String {
+pub(crate) fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
@@ -70,7 +75,7 @@ fn in_data(state: &State<AppState>, rel: &str) -> R<PathBuf> {
     resolve_inside(&data_dir(state)?, rel)
 }
 
-fn mtime_ms(meta: &fs::Metadata) -> f64 {
+pub(crate) fn mtime_ms(meta: &fs::Metadata) -> f64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -615,6 +620,17 @@ pub fn run() {
             oauth_start,
             oauth_wait,
             oauth_cancel,
+            photos::photos_volumes,
+            photos::photos_pick_source,
+            photos::photos_disk,
+            photos::photos_scan,
+            photos::photos_list,
+            photos::photos_mkdir,
+            photos::photos_open,
+            photos::photos_eject,
+            photos::photos_copy_start,
+            photos::photos_copy_status,
+            photos::photos_copy_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running KBSP Studio");

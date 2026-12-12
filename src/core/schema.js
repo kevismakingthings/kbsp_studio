@@ -8,6 +8,7 @@ export const TABLES = {
   clients: {
     name: 'text', partner_name: 'text', email: 'text', phone: 'text', instagram: 'text', address: 'text',
     source: 'text', source_detail: 'text', referred_by: 'text', tags: 'json', notes: 'text', archived_at: 'text',
+    photos_dir: 'text',
   },
   jobs: {
     client_id: 'text', type: 'text', title: 'text', stage: 'text', lost_reason: 'text',
@@ -17,6 +18,7 @@ export const TABLES = {
     gallery_url: 'text', posting_permission: 'text', review_requested_at: 'text', reviewed_at: 'text',
     shot_list: 'text', gear_list: 'text', second_shooter: 'text', notes: 'text', tentative: 'int',
     reschedule_count: 'int', delivery_due_manual: 'int',
+    photos_dir: 'text', imported_at: 'text', raw_count: 'int', edit_count: 'int',
   },
   contracts: {
     job_id: 'text', template_id: 'text', data: 'json', status: 'text', pdf_path: 'text', signed_pdf_path: 'text',
@@ -58,6 +60,9 @@ export const TABLES = {
     last_from_me: 'int', last_inbound_at: 'text', read_at: 'text', synced_at: 'text', hidden_at: 'text',
   },
   ig_messages: { thread_id: 'text', external_id: 'text', from_me: 'int', text: 'text', attachments: 'json', sent_at: 'text', claimed: 'int' },
+  photo_imports: {
+    job_id: 'text', at: 'text', source: 'text', files: 'int', copied: 'int', skipped: 'int', errors: 'int', bytes: 'real', dest: 'text',
+  },
   gcal_links: { entity: 'text', google_event_id: 'text', etag: 'text', local_hash: 'text', synced_at: 'text' },
   tombstones: { table_name: 'text', entity_id: 'text', at: 'text' },
   notifications_sent: { at: 'text' },
@@ -80,6 +85,7 @@ export const INDEXES = [
   'CREATE INDEX IF NOT EXISTS ix_igmsg_thread ON ig_messages(thread_id, sent_at)',
   'CREATE INDEX IF NOT EXISTS ix_igmsg_ext ON ig_messages(external_id)',
   'CREATE INDEX IF NOT EXISTS ix_igthread_ext ON ig_threads(external_id)',
+  'CREATE INDEX IF NOT EXISTS ix_photo_imports_job ON photo_imports(job_id)',
 ];
 
 export const STAGES = [

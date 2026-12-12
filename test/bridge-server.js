@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 
-export async function startBridge({ port = 0, configDir, mock = false, followUrls } = {}) {
+export async function startBridge({ port = 0, configDir, mock = false, followUrls, volumeDirs } = {}) {
   configDir ||= path.join(ROOT, '.bridge-config');
   const mocks = mock ? await startMockApis() : null;
   if (mocks) {
@@ -26,7 +26,7 @@ export async function startBridge({ port = 0, configDir, mock = false, followUrl
     try { cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { /* new */ }
     fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, endpoints: mocks.endpoints }, null, 2));
   }
-  const commands = createCommands({ configDir, followUrls: followUrls || (mocks ? /\/google\/auth/ : null) });
+  const commands = createCommands({ configDir, followUrls: followUrls || (mocks ? /\/google\/auth/ : null), volumeDirs: volumeDirs || (process.env.KBSP_VOLUME_DIRS ? process.env.KBSP_VOLUME_DIRS.split(':') : null) });
   const readBody = (req) => new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c).toString())); });
   const json = (res, status, v) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
 
@@ -50,6 +50,7 @@ export async function startBridge({ port = 0, configDir, mock = false, followUrl
         if (what === 'documenso-complete') { mocks.state.documenso.complete(body.id); return json(res, 200, { ok: true }); }
         if (what === 'mock') return json(res, 200, mocks ? { base: mocks.base, docusealBase: mocks.docusealBase, documensoBase: mocks.documensoBase, documensoToken: mocks.state.documenso.token, haBase: mocks.haBase, haToken: mocks.state.ha.token, fbToken: mocks.state.fb.token } : null);
         if (what === 'ig-dm') { const c = mocks.state.dm.incoming(body.username, body.text, { at: Date.now() - (body.hoursAgo || 0) * 3600000 }); return json(res, 200, { id: c.id }); }
+        if (what === 'photo') { Object.assign(commands.photo, body || {}); return json(res, 200, { ejected: commands.photo.ejected, opened: commands.opened.filter((o) => o.kind === 'folder').map((o) => o.target) }); }
         if (what === 'ig-sent') return json(res, 200, mocks.state.dm.sent);
         if (what === 'ha-list') { const l = mocks.state.ha.addList(body.id, body.name, body); return json(res, 200, l.items); }
         if (what === 'ha-items') return json(res, 200, mocks.state.ha.lists.get(body.id).items);

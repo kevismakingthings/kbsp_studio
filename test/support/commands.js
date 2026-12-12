@@ -4,10 +4,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
+import crypto from 'node:crypto';
+
+// same lists as src-tauri/src/photos.rs
+const KINDS = {
+  raw: 'cr2 cr3 crw nef nrw arw srf sr2 raf orf rw2 rwl pef dng srw 3fr iiq x3f erf mef mos kdc dcr gpr',
+  jpeg: 'jpg jpeg', heif: 'heic heif hif', video: 'mp4 mov mts m2ts avi mxf insv lrv', image: 'tif tiff png psd webp avif', sidecar: 'xmp wav',
+};
+export const mediaKind = (name) => {
+  const ext = (/\.([^.]+)$/.exec(name) || [])[1];
+  if (!ext) return null;
+  const e = ext.toLowerCase();
+  return Object.keys(KINDS).find((k) => KINDS[k].split(' ').includes(e)) || null;
+};
+const skipName = (n) => n.startsWith('.') || n.startsWith('~') || n.includes('.sync-conflict-') || n.endsWith('.kbsp-part') || ['System Volume Information', '$RECYCLE.BIN', 'LOST.DIR'].includes(n);
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
-export function createCommands({ configDir, hostname = os.hostname(), pid = process.pid, secretsFile, followUrls = null } = {}) {
+export function createCommands({ configDir, hostname = os.hostname(), pid = process.pid, secretsFile, followUrls = null, volumeDirs = null } = {}) {
   let dataDir = null;
   const oauth = new Map();
   const dialogQueue = [];
@@ -28,6 +42,68 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
     const tmp = path.join(path.dirname(p), `.${path.basename(p)}.tmp-${process.pid}-${Date.now()}`);
     fs.writeFileSync(tmp, buf);
     fs.renameSync(tmp, p);
+  };
+  // ---- photo library (mirrors photos.rs) ----
+  const photo = { volumeDirs: volumeDirs || [], ejected: [], imports: new Map(), freeBytes: null, copyDelayMs: 0, picked: [] };
+  const cfg = () => { try { return JSON.parse(fs.readFileSync(path.join(configDir, 'config.json'), 'utf8')); } catch { return {}; } };
+  const cleanAbs = (p) => {
+    if (!path.isAbsolute(String(p))) throw new Error('Expected a full path: ' + p);
+    if (String(p).split(/[\\/]/).includes('..')) throw new Error("Path with '..' refused: " + p);
+    return path.normalize(p);
+  };
+  const real = (p) => { let q = p; const rest = []; while (!fs.existsSync(q) && path.dirname(q) !== q) { rest.unshift(path.basename(q)); q = path.dirname(q); } return path.join(fs.realpathSync(q), ...rest); };
+  const roots = () => ['root', 'backup'].map((k) => cfg().photos && cfg().photos[k]).filter((r) => r && path.isAbsolute(r) && r.split('/').filter(Boolean).length >= 2).map(real);
+  const within = (p, list) => list.some((r) => real(p) === r || real(p).startsWith(r + path.sep));
+  const writable = (p) => {
+    const q = cleanAbs(p);
+    if (!roots().length) throw new Error('Choose your photo library folder in Settings first.');
+    if (!within(q, roots())) throw new Error('KBSP Studio only writes inside your photo library: ' + p);
+    return q;
+  };
+  const readable = (p) => {
+    const q = cleanAbs(p);
+    if (!within(q, [...roots(), ...photo.volumeDirs.map(real), ...photo.picked.map(real)])) throw new Error('Not in your photo library or on a memory card: ' + p);
+    return q;
+  };
+  const scanDir = (root) => {
+    const out = [];
+    const walk = (dir, depth) => {
+      let names = [];
+      try { names = fs.readdirSync(dir).sort(); } catch { return; }
+      for (const name of names) {
+        if (skipName(name)) continue;
+        const p = path.join(dir, name);
+        const st = fs.statSync(p);
+        if (st.isDirectory()) { if (depth < 8) walk(p, depth + 1); continue; }
+        const kind = mediaKind(name);
+        if (kind) out.push({ path: p, rel: path.relative(root, p).split(path.sep).join('/'), name, size: st.size, mtimeMs: st.mtimeMs, kind });
+      }
+    };
+    walk(root, 0);
+    return out.sort((a, b) => (a.rel < b.rel ? -1 : 1));
+  };
+  const freeName = (p) => {
+    const ext = path.extname(p), stem = p.slice(0, p.length - ext.length);
+    for (let i = 2; ; i++) if (!fs.existsSync(`${stem}-${i}${ext}`)) return `${stem}-${i}${ext}`;
+  };
+  const copyOne = async (src, dest, job) => {
+    const st = fs.statSync(src);
+    if (fs.existsSync(dest)) {
+      if (fs.statSync(dest).size === st.size) { job.p.doneBytes += st.size; return { path: dest, status: 'skipped' }; }
+      dest = freeName(dest);
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.kbsp-part`);
+    const buf = fs.readFileSync(src);
+    if (photo.copyDelayMs) await new Promise((r) => setTimeout(r, photo.copyDelayMs));
+    if (job.cancel) { return null; }
+    fs.writeFileSync(tmp, buf);
+    fs.utimesSync(tmp, st.atime, st.mtime);
+    fs.renameSync(tmp, dest);
+    job.p.doneBytes += st.size;
+    const same = crypto.createHash('sha1').update(fs.readFileSync(dest)).digest('hex') === crypto.createHash('sha1').update(buf).digest('hex');
+    if (!same) { fs.rmSync(dest); return { path: dest, status: 'error', error: "The copy didn't match the original" }; }
+    return { path: dest, status: 'copied' };
   };
   const secrets = () => { try { return JSON.parse(fs.readFileSync(secretsPath, 'utf8')); } catch { return {}; } };
 
@@ -128,6 +204,82 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
       });
     },
     oauth_cancel: ({ port }) => { const o = oauth.get(port); if (o && o.cancel) o.cancel(); else if (o) o.server.close(); oauth.delete(port); },
+    photos_volumes: () => {
+      const out = [];
+      for (const parent of photo.volumeDirs) {
+        let names = [];
+        try { names = fs.readdirSync(parent); } catch { continue; }
+        for (const name of names.sort()) {
+          const p = path.join(parent, name);
+          if (name.startsWith('.') || !fs.statSync(p).isDirectory() || photo.ejected.includes(p)) continue;
+          out.push({ path: p, name, hasDcim: fs.existsSync(path.join(p, 'DCIM')), freeBytes: 1e9, totalBytes: 64e9 });
+        }
+      }
+      return out;
+    },
+    photos_pick_source: () => {
+      const next = dialogQueue.shift();
+      if (!next) return null;
+      photo.picked.push(next);
+      return next;
+    },
+    photos_disk: ({ path: p }) => { readable(p); return { freeBytes: photo.freeBytes ?? 500e9, totalBytes: 2e12 }; },
+    photos_scan: ({ path: p }) => scanDir(readable(p)),
+    photos_list: ({ path: p }) => {
+      const q = readable(p);
+      let names = [];
+      try { names = fs.readdirSync(q); } catch { return { exists: false, entries: [] }; }
+      return { exists: true, entries: names.filter((n) => !skipName(n)).sort().map((name) => { const st = fs.statSync(path.join(q, name)); return { name, isDir: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs }; }) };
+    },
+    photos_mkdir: ({ path: p }) => { fs.mkdirSync(writable(p), { recursive: true }); },
+    photos_open: ({ path: p }) => { const q = readable(p); if (!fs.existsSync(q)) throw new Error("That folder isn't there: " + p); opened.push({ kind: 'folder', target: q }); },
+    photos_eject: ({ path: p }) => {
+      const q = cleanAbs(p);
+      if (!photo.volumeDirs.includes(path.dirname(q))) throw new Error("That isn't a memory card or removable drive.");
+      photo.ejected.push(q);
+    },
+    photos_copy_start: ({ items, verify = true }) => {
+      let total = 0;
+      const need = {};
+      for (const it of items) {
+        const size = fs.statSync(readable(it.src)).size;
+        for (const d of it.dests) { writable(d); total += size; if (!fs.existsSync(d)) need.all = (need.all || 0) + size; }
+      }
+      if (photo.freeBytes != null && (need.all || 0) + 256 * 2 ** 20 > photo.freeBytes) {
+        throw new Error(`Not enough space in your photo library: the import needs ${((need.all || 0) / 1e9).toFixed(1)} GB and ${(photo.freeBytes / 1e9).toFixed(1)} GB is free.`);
+      }
+      const id = 'imp' + Date.now() + Math.random().toString(16).slice(2, 6);
+      const job = { cancel: false, p: { state: 'running', totalFiles: items.length, doneFiles: 0, totalBytes: total, doneBytes: 0, copied: 0, skipped: 0, errors: 0, current: null, startedMs: Date.now() }, results: [] };
+      photo.imports.set(id, job);
+      (async () => {
+        for (const it of items) {
+          if (job.cancel) break;
+          job.p.current = it.src;
+          const res = [];
+          for (const d of it.dests) {
+            const r = await copyOne(it.src, d, job);
+            if (!r) break;
+            job.p[r.status === 'copied' ? 'copied' : r.status === 'skipped' ? 'skipped' : 'errors']++;
+            res.push(r);
+          }
+          job.p.doneFiles++;
+          job.results.push({ src: it.src, dests: res });
+          await new Promise((r) => setImmediate(r));
+        }
+        job.p.current = null;
+        job.p.state = job.cancel ? 'cancelled' : 'done';
+      })();
+      void verify;
+      return id;
+    },
+    photos_copy_status: ({ id }) => {
+      const job = photo.imports.get(id);
+      if (!job) throw new Error('Unknown import');
+      if (job.p.state === 'running') return { ...job.p };
+      photo.imports.delete(id);
+      return { ...job.p, results: job.results };
+    },
+    photos_copy_cancel: ({ id }) => { const job = photo.imports.get(id); if (job) job.cancel = true; },
     // test-only
     dialog_pick: (opts) => {
       const next = dialogQueue.shift();
@@ -151,6 +303,7 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
     notifications,
     opened,
     update,
+    photo,
     get dataDir() { return dataDir; },
     async invoke(cmd, args) {
       const fn = cmds[cmd];

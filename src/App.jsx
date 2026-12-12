@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sun, MessageCircle, ListChecks, SquareKanban, Users, CalendarDays, FilePenLine, Wallet, Heart, Settings as SettingsIcon, CircleHelp, Plus } from 'lucide-react';
+import { Sun, MessageCircle, ListChecks, SquareKanban, Users, CalendarDays, FilePenLine, Wallet, Heart, Settings as SettingsIcon, CircleHelp, Plus, HardDriveDownload } from 'lucide-react';
 import logo from './assets/logo-128.png';
 import { AppCtx } from './context.js';
 import { UiProvider, useUi, Button, cx } from './components/ui.jsx';
@@ -13,6 +13,8 @@ import { ContractsList, ContractEditor } from './views/Contracts.jsx';
 import { Payments } from './views/Payments.jsx';
 import { Socials } from './views/Socials.jsx';
 import { Messages } from './views/Messages.jsx';
+import { ImportPhotos, useCardWatcher, CardBanner } from './views/Photos.jsx';
+import { autoClientFolders, getPhotoPrefs, library } from './core/photos.js';
 import { Settings } from './views/Settings.jsx';
 import { TodoPage } from './views/Todo.jsx';
 import { Help } from './views/Help.jsx';
@@ -74,6 +76,8 @@ function Shell({ host, session }) {
   const [route, setRoute] = useState({ page: 'today' });
   const history = useRef([]);
   const [quickAdd, setQuickAdd] = useState(false);
+  const [importing, setImporting] = useState(null); // { source?, jobId? } while the import dialog is open
+  const [card, setCard] = useState(null); // a memory card that was just connected
   const [banners, setBanners] = useState({ conflicts: session.conflicts, takenOver: null, saveError: null, keptLocal: null });
   const [syncing, setSyncing] = useState({});
   const store = session.store;
@@ -133,6 +137,7 @@ function Shell({ host, session }) {
     const unClose = host.onCloseRequested(async () => { await session.close(); });
     const key = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setQuickAdd(true); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'i') { e.preventDefault(); setImporting({}); }
     };
     window.addEventListener('keydown', key);
     return () => {
@@ -164,7 +169,32 @@ function Shell({ host, session }) {
     return () => { off(); clearTimeout(t); };
   }, [store, syncIntegrations]);
 
-  const value = { host, session, store, ctx, navigate, back, route, syncIntegrations, syncing, updater, openQuickAdd: () => setQuickAdd(true) };
+  // New clients get raws/edits folders in the photo library (when it's set up on this computer).
+  useEffect(() => {
+    if (!host.photos) return undefined;
+    let t;
+    const run = () => autoClientFolders(ctx).catch((e) => console.warn('photo folders', e));
+    run();
+    const off = store.on('change', (e) => {
+      if (!e.tables || !e.tables.includes('clients')) return;
+      clearTimeout(t);
+      t = setTimeout(run, 1500);
+    });
+    return () => { off(); clearTimeout(t); };
+  }, [ctx, host, store]);
+
+  // A memory card was connected: offer to import (and tell the person if the app is in the background).
+  useCardWatcher({
+    ctx,
+    enabled: !!host.photos,
+    onCard: (v, { atStart }) => {
+      if (!library(ctx) || !getPhotoPrefs(store).cardPrompt) return;
+      setCard(v);
+      if (!atStart && !document.hasFocus()) Promise.resolve(host.notify('Memory card connected', `${v.name}: open KBSP Studio to import the photos.`)).catch(() => {});
+    },
+  });
+
+  const value = { host, session, store, ctx, navigate, back, route, syncIntegrations, syncing, updater, openQuickAdd: () => setQuickAdd(true), openImport: (o = {}) => setImporting(o) };
   const page = route.page;
   let body;
   if (page === 'today') body = <Today />;
@@ -189,6 +219,7 @@ function Shell({ host, session }) {
         <nav className="sidebar">
           <div className="brand"><img className="brand-mark" src={logo} alt="" /><div><b>KBSP Studio</b><small>{session.config.deviceName}</small></div></div>
           <button className="btn btn-primary btn-block" onClick={() => setQuickAdd(true)} title="Ctrl/⌘ + N"><Plus size={16} strokeWidth={2.25} aria-hidden /> New inquiry</button>
+          <button className="btn btn-block btn-import" onClick={() => setImporting({})} title="Ctrl/⌘ + I"><HardDriveDownload size={16} strokeWidth={2} aria-hidden /> Import photos</button>
           {NAV.map(([id, label, icon]) => (
             <button key={id} className={cx('nav', activeNav === id && 'active')} onClick={() => { history.current = []; setRoute({ page: id }); }}>
               <span className="nav-icon" aria-hidden>{React.createElement(icon, { size: 18, strokeWidth: 1.75 })}</span>{label}{id === 'messages' && <UnreadBadge />}
@@ -213,9 +244,11 @@ function Shell({ host, session }) {
             <div className="banner">Your sync app made {banners.conflicts.length === 1 ? 'a conflict copy' : `${banners.conflicts.length} conflict copies`} of the database (the app was probably open on both computers).{' '}
               <Button small onClick={() => setRoute({ page: 'settings', tab: 'data' })}>Review</Button></div>
           )}
+          {card && !importing && <CardBanner card={card} onImport={() => { setImporting({ source: card }); setCard(null); }} onDismiss={() => setCard(null)} />}
           {body}
         </main>
         {quickAdd && <QuickInquiry onClose={() => setQuickAdd(false)} />}
+        {importing && <ImportPhotos source={importing.source} jobId={importing.jobId} onClose={() => setImporting(null)} />}
       </div>
     </AppCtx.Provider>
   );

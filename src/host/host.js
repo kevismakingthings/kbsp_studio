@@ -95,6 +95,22 @@ export function makeHost(adapter) {
     oauthWait: (port, timeoutMs) => call('oauth_wait', { port, timeoutMs }),
     oauthCancel: (port) => call('oauth_cancel', { port }),
 
+    // Photo library + memory cards (absolute paths). The native side only writes inside the
+    // library/backup folders set in this computer's config ("photos"), and never deletes photos.
+    photos: {
+      volumes: () => call('photos_volumes'),
+      pickSource: () => call('photos_pick_source'),
+      disk: (path) => call('photos_disk', { path }),
+      scan: (path) => call('photos_scan', { path }),
+      list: (path) => call('photos_list', { path }),
+      mkdir: (path) => call('photos_mkdir', { path }),
+      open: (path) => call('photos_open', { path }),
+      eject: (path) => call('photos_eject', { path }),
+      copyStart: (items, { verify = true } = {}) => call('photos_copy_start', { items, verify }),
+      copyStatus: (id) => call('photos_copy_status', { id }),
+      copyCancel: (id) => call('photos_copy_cancel', { id }),
+    },
+
     // dialogs + OS integration
     pickFolder: (opts = {}) => adapter.pickFolder(opts),
     pickFile: (opts = {}) => adapter.pickFile(opts),

@@ -182,6 +182,14 @@ export function syncJob(store, jobId, { today = todayStr() } = {}) {
       title: `Confirm time & spot with ${firstName(name)}`, due_on: job.shoot_date ? addDays(job.shoot_date, -2) : null,
       active: booked && !!job.shoot_date, done: !!job.shoot_date && job.shoot_date < today,
     });
+    // photo library set up: a to-do to get the card into it, ticked off by the import
+    // (only for shoots from the week before it was set up on, so old jobs don't fill the list)
+    const photosSince = (store.getSetting('photos') || {}).enabledAt;
+    const importable = !!photosSince && booked && !!job.shoot_date && job.shoot_date >= addDays(localDate(photosSince), -7) && !job.delivered_at;
+    autoTask(store, `import:${job.id}`, job, {
+      title: `Import & back up ${firstName(name)}'s photos`, due_on: job.shoot_date,
+      active: importable && (job.shoot_date <= addDays(today, 1) || !!job.imported_at), done: !!job.imported_at,
+    });
     autoTask(store, `deliver:${job.id}`, job, {
       title: `Deliver gallery to ${firstName(name)}`, due_on: due, active: booked && !!due, done: !!job.delivered_at,
     });

@@ -5,6 +5,7 @@ import { SOURCES } from '../core/schema.js';
 import { logActivity, syncJob } from '../core/automation.js';
 import { JobLine, ContactLinks, SnippetPicker, TYPE_OPTIONS } from './common.jsx';
 import { fmtAgo, nowIso, today } from '../core/util.js';
+import { ClientPhotoButtons } from './Photos.jsx';
 
 export function ClientPage({ id }) {
   const store = useStore();
@@ -36,7 +37,7 @@ export function ClientPage({ id }) {
     <div className="page">
       <header className="page-head">
         <div><div className="eyebrow">Client{c.archived_at ? ' · archived' : ''}</div><h1>{c.name}{c.partner_name ? <span className="muted"> &amp; {c.partner_name}</span> : null}</h1></div>
-        <div className="toolbar"><ContactLinks client={c} /><Button kind="primary" onClick={newJob}>+ New job</Button></div>
+        <div className="toolbar"><ClientPhotoButtons client={c} /><ContactLinks client={c} /><Button kind="primary" onClick={newJob}>+ New job</Button></div>
       </header>
       <div className="cols cols-2-1">
         <div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { JobPhotos } from './Photos.jsx';
 import { useApp, useStore } from '../context.js';
 import { Button, Card, Field, Input, Select, Check, Empty, Money, Modal, Pill, useUi, useCopy } from '../components/ui.jsx';
 import { PAYMENT_KINDS, STAGE_INDEX, typeLabel } from '../core/schema.js';
@@ -52,6 +53,7 @@ export function JobPage({ id }) {
         </div>
         <div>
           <TasksCard job={job} />
+          <JobPhotos job={job} />
           <PlanCard job={job} save={save} />
           <FilesCard job={job} client={client} />
           <Card title="Saved replies" className="card-snippets">
