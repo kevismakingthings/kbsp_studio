@@ -53,6 +53,11 @@ export const TABLES = {
     platform: 'text', external_id: 'text', author: 'text', rating: 'real', text: 'text', published_at: 'text',
     client_id: 'text', job_id: 'text', source: 'text', link: 'text',
   },
+  ig_threads: {
+    external_id: 'text', igsid: 'text', username: 'text', client_id: 'text', last_at: 'text', last_text: 'text',
+    last_from_me: 'int', last_inbound_at: 'text', read_at: 'text', synced_at: 'text', hidden_at: 'text',
+  },
+  ig_messages: { thread_id: 'text', external_id: 'text', from_me: 'int', text: 'text', attachments: 'json', sent_at: 'text', claimed: 'int' },
   gcal_links: { entity: 'text', google_event_id: 'text', etag: 'text', local_hash: 'text', synced_at: 'text' },
   tombstones: { table_name: 'text', entity_id: 'text', at: 'text' },
   notifications_sent: { at: 'text' },
@@ -72,6 +77,9 @@ export const INDEXES = [
   'CREATE INDEX IF NOT EXISTS ix_snap_platform ON social_snapshots(platform, date)',
   'CREATE INDEX IF NOT EXISTS ix_posts_platform ON social_posts(platform, posted_at)',
   'CREATE UNIQUE INDEX IF NOT EXISTS ux_gcal_entity ON gcal_links(entity)',
+  'CREATE INDEX IF NOT EXISTS ix_igmsg_thread ON ig_messages(thread_id, sent_at)',
+  'CREATE INDEX IF NOT EXISTS ix_igmsg_ext ON ig_messages(external_id)',
+  'CREATE INDEX IF NOT EXISTS ix_igthread_ext ON ig_threads(external_id)',
 ];
 
 export const STAGES = [

@@ -33,6 +33,8 @@ export async function startMockApis() {
     // Unified login: a system-user token, the Instagram accounts shared with it, and whether its
     // configuration includes instagram_manage_insights
     fb: { token: 'EAATESTSUAT', accounts: [{ id: '17841400000000001', username: 'kev_bots_shots' }], insights: true, revoked: false, calls: [] },
+    // Instagram DMs (Unified login): conversations of the first account; messaging off = no instagram_manage_messages
+    dm: { messaging: true, expand: true, convs: [], seq: 0, sent: [] },
     docuseal: { submissions: new Map(), lastBody: null },
     documenso: { token: 'api_TESTTOKEN', envelopes: new Map(), lastPayload: null, lastFile: null, lastDistribute: null },
     ha: { token: 'HATOKEN', lists: new Map(), calls: [], seq: 100 },
@@ -200,6 +202,46 @@ export async function startMockApis() {
         if (q === '/me') return send(res, 200, fields.includes('client_business_id') ? { client_business_id: '900000000000001', id: '1220000000000001' } : { id: '1220000000000001', name: 'KBSP Studio system user' });
         if (q === '/me/assigned_instagram_accounts') return send(res, 200, { data: fb.accounts, paging: { cursors: { before: 'QVFI', after: 'QVFJ' } } });
         if (q.startsWith('/me/')) return err(400, '(#100) Tried accessing nonexisting field on node type (SystemUser)', 100);
+        // ---- Instagram messaging ----
+        const dm = state.dm;
+        const noMessaging = () => err(403, '(#3) Application does not have the capability to make this API call.', 3);
+        const cm = /^\/(\d+)\/(conversations|messages)$/.exec(q);
+        if (cm) {
+          if (!fb.accounts.find((a) => a.id === cm[1])) return err(400, `(#100) Unsupported request. Object with ID '${cm[1]}' does not exist`, 100);
+          if (!dm.messaging) return noMessaging();
+          const me = fb.accounts[0];
+          if (cm[2] === 'conversations' && req.method === 'GET') {
+            if (url.searchParams.get('platform') !== 'instagram') return err(400, '(#100) param platform must be instagram', 100);
+            const list = [...dm.convs].sort((a, b) => b.updated - a.updated);
+            const limit = Number(url.searchParams.get('limit') || 25);
+            return send(res, 200, { data: list.slice(0, limit).map((c) => ({ id: c.id, updated_time: dm.fmt(c.updated), ...(fields.includes('participants') ? { participants: { data: [{ username: me.username, id: me.id }, { username: c.user.username, id: c.user.id }] } } : {}) })) });
+          }
+          if (cm[2] === 'messages' && req.method === 'POST') {
+            const b = JSON.parse(body || '{}');
+            const c = dm.convs.find((x) => x.user.id === (b.recipient && b.recipient.id));
+            if (!c) return send(res, 400, { error: { message: '(#100) No matching user found', type: 'OAuthException', code: 100, error_subcode: 2534014 } });
+            const lastIn = [...c.messages].reverse().find((m) => !m.fromMe);
+            if (!lastIn || Date.now() - lastIn.at > 24 * 3600000) return send(res, 400, { error: { message: '(#10) This message is sent outside of allowed window.', type: 'OAuthException', code: 10, error_subcode: 2534022 } });
+            const id = dm.add(c, { fromMe: true, text: b.message.text });
+            dm.sent.push({ to: c.user.id, text: b.message.text });
+            return send(res, 200, { recipient_id: c.user.id, message_id: id });
+          }
+        }
+        const conv = /^\/(conv_\w+)$/.exec(q);
+        if (conv) {
+          if (!dm.messaging) return noMessaging();
+          const c = dm.convs.find((x) => x.id === conv[1]);
+          if (!c) return err(400, 'Unknown conversation', 100);
+          const want = /^messages\.limit\((\d+)\)(\{([^}]*)\})?$/.exec(url.searchParams.get('fields') || '');
+          const n = want ? Number(want[1]) : 20;
+          const recent = [...c.messages].reverse().slice(0, n);
+          return send(res, 200, { id: c.id, messages: { data: recent.map((m) => (dm.expand && want && want[3] ? dm.json(c, m) : { id: m.id, created_time: dm.fmt(m.at) })) } });
+        }
+        const one = /^\/(mid_\w+)$/.exec(q);
+        if (one) {
+          for (const c of dm.convs) { const m = c.messages.find((x) => x.id === one[1]); if (m) return send(res, 200, dm.json(c, m)); }
+          return err(400, 'Message deleted', 100);
+        }
         const am = /^\/(\d+)(\/insights|\/media)?$/.exec(q);
         if (am) {
           const acct = fb.accounts.find((a) => a.id === am[1]);
@@ -420,6 +462,28 @@ export async function startMockApis() {
     s.submitters.forEach((x) => { x.status = 'completed'; x.completed_at = s.completed_at; });
     s.documents = [{ name: 'contract', url: `${base}/docuseal/files/signed.pdf` }];
     s.audit_log_url = `${base}/docuseal/files/audit.pdf`;
+  };
+  // Instagram DM helpers for tests
+  const dmS = state.dm;
+  dmS.fmt = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, '+0000');
+  dmS.json = (c, m) => {
+    const me = state.fb.accounts[0];
+    const meP = { username: me.username, id: me.id }, them = { username: c.user.username, id: c.user.id };
+    const out = { id: m.id, created_time: dmS.fmt(m.at), from: m.fromMe ? meP : them, to: { data: [m.fromMe ? them : meP] }, message: m.text || '' };
+    if (m.image) out.attachments = { data: [{ image_data: { url: m.image, preview_url: m.image, width: 100, height: 100 } }] };
+    return out;
+  };
+  dmS.add = (c, { fromMe = false, text = '', image = null, at = Math.max(Date.now(), ...c.messages.map((m) => m.at + 1000)) }) => {
+    const id = `mid_${++dmS.seq}`;
+    c.messages.push({ id, fromMe, text, image, at });
+    c.updated = Math.max(c.updated || 0, at);
+    return id;
+  };
+  dmS.incoming = (username, text, { at = Date.now(), image = null, igsid } = {}) => {
+    let c = dmS.convs.find((x) => x.user.username === username);
+    if (!c) { c = { id: `conv_${dmS.convs.length + 1}`, user: { id: igsid || `9${String(dmS.convs.length + 1).padStart(15, '0')}`, username }, messages: [], updated: 0 }; dmS.convs.push(c); }
+    dmS.add(c, { text, image, at });
+    return c;
   };
   state.documenso.open = (id) => { const e = state.documenso.envelopes.get(id); e.recipients.forEach((r) => { r.readStatus = 'OPENED'; }); };
   state.documenso.complete = (id) => {

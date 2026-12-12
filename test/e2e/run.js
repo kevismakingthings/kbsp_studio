@@ -241,6 +241,38 @@ try {
     await page.waitForSelector('text=Kevin was amazing!');
   });
 
+  await step('instagram messages', async () => {
+    await control('ig-dm', { username: 'lena.ortiz', text: 'Hi! Are you free for a proposal shoot in March?' });
+    await control('ig-dm', { username: 'old.friend', text: 'Thanks again!', hoursAgo: 30 });
+    await nav('Messages');
+    await page.click('button:has-text("Check now")');
+    await toast('Messages updated');
+    await page.locator('.nav:has-text("Messages") .nav-badge', { hasText: '2' }).waitFor();
+    await page.locator('.thread-row.unread', { hasText: '@lena.ortiz' }).click();
+    await page.locator('.bubble.theirs', { hasText: 'proposal shoot in March' }).waitFor();
+    await page.locator('.convo-head', { hasText: 'Reply window' }).waitFor();
+    await page.locator('.nav:has-text("Messages") .nav-badge', { hasText: '1' }).waitFor();
+    await page.fill('.composer textarea', 'Yes! March has a few openings. What date were you thinking?');
+    await page.click('.composer button:has-text("Send")');
+    await page.locator('.bubble.mine', { hasText: 'What date were you thinking?' }).waitFor();
+    const sent = await control('ig-sent');
+    assert.equal(sent.at(-1).text, 'Yes! March has a few openings. What date were you thinking?');
+    // turn the chat into an inquiry: the @handle and their message come along
+    await page.click('.convo-head button:has-text("New inquiry")');
+    assert.equal(await (await fieldInput('Phone, email or @instagram')).inputValue(), '@lena.ortiz');
+    await (await fieldInput('Name')).fill('Lena Ortiz');
+    await page.click('.modal button:has-text("Add inquiry")');
+    await toast('Added Lena Ortiz');
+    await page.locator('.convo-head h2', { hasText: 'Lena Ortiz' }).waitFor();
+    const [cl] = await db("SELECT instagram, source FROM clients WHERE name = 'Lena Ortiz'");
+    assert.deepEqual([cl.instagram, cl.source], ['lena.ortiz', 'Instagram']);
+    if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'messages.png') });
+    // past the 24-hour window: answer in Instagram
+    await page.locator('.thread-row', { hasText: '@old.friend' }).click();
+    await page.locator('.composer.closed button:has-text("Reply in Instagram")').waitFor();
+    await page.locator('.nav:has-text("Messages") .nav-badge').waitFor({ state: 'detached' });
+  });
+
   await step('today and pipeline', async () => {
     await nav('Today');
     await page.locator('.week-shoot', { hasText: 'Nathan Park' }).waitFor();
@@ -384,7 +416,9 @@ try {
     await page.reload();
     await page.waitForSelector('.sidebar');
     const [n] = await db('select count(*) as n from jobs');
-    assert.equal(n.n, 1);
+    assert.equal(n.n, 2); // Nathan's booking and the inquiry from Instagram
+    const [m] = await db('select count(*) as n from ig_messages');
+    assert.equal(m.n, 3);
   });
 
   const real = errors.filter((e) => !/favicon|Failed to load resource: the server responded with a status of 404/.test(e));

@@ -36,16 +36,18 @@ export function AvailabilityNote({ date, excludeJobId }) {
   return <p className="avail warn">Same day: {items.join(' · ')}</p>;
 }
 
-export function QuickInquiry({ onClose }) {
+// initial: starting values (e.g. from an Instagram conversation). onCreated(client, job): called instead of opening the job.
+export function QuickInquiry({ onClose, initial, onCreated }) {
   const { store, navigate } = useApp();
   const { toast } = useUi();
-  const [f, setF] = useState({ name: '', source: 'Instagram', type: 'proposal', date: '', time: '', contact: '', notes: '' });
+  const [f, setF] = useState({ name: '', source: 'Instagram', type: 'proposal', date: '', time: '', contact: '', notes: '', ...(initial || {}) });
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
   const clients = store.list('clients');
   const match = f.name.trim() && clients.find((c) => c.name.trim().toLowerCase() === f.name.trim().toLowerCase());
 
   const save = () => {
     if (!f.name.trim()) return toast('Add a name.', { error: true });
+    let client;
     const job = store.batch(() => {
       const contact = f.contact.trim();
       const extra = {};
@@ -54,7 +56,7 @@ export function QuickInquiry({ onClose }) {
         else if (/^@|^[a-z0-9._]+$/i.test(contact) && !/^\+?[\d\s()-]{7,}$/.test(contact)) extra.instagram = contact.replace(/^@/, '');
         else extra.phone = contact;
       }
-      const client = match ? store.patch('clients', match.id, Object.fromEntries(Object.entries(extra).filter(([k]) => !match[k])))
+      client = match ? store.patch('clients', match.id, Object.fromEntries(Object.entries(extra).filter(([k]) => !match[k])))
         : store.save('clients', { name: f.name.trim(), source: f.source, ...extra });
       const j = store.save('jobs', { client_id: client.id, type: f.type, stage: 'inquiry', inquiry_date: today(), shoot_date: f.date || null, start_time: f.time || null, tentative: 1 });
       logActivity(store, { client_id: client.id, job_id: j.id, kind: 'note', body: `Inquiry${f.source ? ' via ' + f.source : ''}${f.notes.trim() ? ': ' + f.notes.trim() : ''}` });
@@ -62,7 +64,8 @@ export function QuickInquiry({ onClose }) {
       return j;
     });
     onClose();
-    navigate('job', job.id);
+    if (onCreated) onCreated(client, job);
+    else navigate('job', job.id);
   };
 
   return (

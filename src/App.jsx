@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sun, ListChecks, SquareKanban, Users, CalendarDays, FilePenLine, Wallet, Heart, Settings as SettingsIcon, CircleHelp, Plus } from 'lucide-react';
+import { Sun, MessageCircle, ListChecks, SquareKanban, Users, CalendarDays, FilePenLine, Wallet, Heart, Settings as SettingsIcon, CircleHelp, Plus } from 'lucide-react';
 import logo from './assets/logo-128.png';
 import { AppCtx } from './context.js';
 import { UiProvider, useUi, Button, cx } from './components/ui.jsx';
@@ -12,6 +12,7 @@ import { CalendarView } from './views/Calendar.jsx';
 import { ContractsList, ContractEditor } from './views/Contracts.jsx';
 import { Payments } from './views/Payments.jsx';
 import { Socials } from './views/Socials.jsx';
+import { Messages } from './views/Messages.jsx';
 import { Settings } from './views/Settings.jsx';
 import { TodoPage } from './views/Todo.jsx';
 import { Help } from './views/Help.jsx';
@@ -20,16 +21,19 @@ import { syncAll } from './core/automation.js';
 import { sendDueReminders } from './core/reminders.js';
 import { googleStatus, syncGoogle } from './core/integrations/google.js';
 import { instagramStatus, syncInstagram } from './core/integrations/instagram.js';
+import { messagesStatus, syncInstagramMessages, unreadCount } from './core/integrations/igmessages.js';
 import { reviewsStatus, syncReviews } from './core/integrations/places.js';
 import { checkAllPending } from './core/integrations/esign.js';
 import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
 import { getIntegration } from './core/integrations/context.js';
+import { useStore } from './context.js';
 import { fmtAgo } from './core/util.js';
 import { Updater } from './core/updates.js';
 import { UpdateBadge } from './views/Updates.jsx';
 
 const NAV = [
   ['today', 'Today', Sun],
+  ['messages', 'Messages', MessageCircle],
   ['todo', 'To-do', ListChecks],
   ['pipeline', 'Pipeline', SquareKanban],
   ['clients', 'Clients', Users],
@@ -103,6 +107,7 @@ function Shell({ host, session }) {
     };
     await step('google', googleStatus, syncGoogle, 10 * 60 * 1000);
     await step('instagram', instagramStatus, syncInstagram, 6 * 3600 * 1000);
+    await step('igmessages', messagesStatus, syncInstagramMessages, 90 * 1000);
     await step('places', reviewsStatus, syncReviews, 24 * 3600 * 1000);
     await step('homeassistant', haStatus, syncHomeAssistant, 2 * 60 * 1000);
     if (!only || only === 'esign') await checkAllPending(ctx).catch((e) => console.warn('esign', e));
@@ -116,6 +121,7 @@ function Shell({ host, session }) {
     const t2 = setTimeout(() => syncIntegrations(), 3000);
     const t3 = setInterval(() => syncIntegrations(), 10 * 60 * 1000);
     const t4 = setInterval(() => syncIntegrations({ only: 'homeassistant' }), 2 * 60 * 1000);
+    const t5 = setInterval(() => syncIntegrations({ only: 'igmessages' }), 2 * 60 * 1000);
     const onFocus = () => session.checkExternalChanges().then((reloaded) => { if (reloaded) toast('Loaded changes from your other computer.'); }).catch(() => {});
     window.addEventListener('focus', onFocus);
     const offs = [
@@ -130,7 +136,7 @@ function Shell({ host, session }) {
     };
     window.addEventListener('keydown', key);
     return () => {
-      clearInterval(t1); clearTimeout(t2); clearInterval(t3); clearInterval(t4);
+      clearInterval(t1); clearTimeout(t2); clearInterval(t3); clearInterval(t4); clearInterval(t5);
       window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', key);
       offs.forEach((o) => o()); if (typeof unClose === 'function') unClose(); else Promise.resolve(unClose).then((f) => f && f());
     };
@@ -172,6 +178,7 @@ function Shell({ host, session }) {
   else if (page === 'contract') body = <ContractEditor id={route.id} />;
   else if (page === 'payments') body = <Payments />;
   else if (page === 'socials') body = <Socials />;
+  else if (page === 'messages') body = <Messages id={route.id} />;
   else if (page === 'settings') body = <Settings tab={route.tab} />;
   else if (page === 'help') body = <Help anchor={route.anchor} />;
 
@@ -184,7 +191,7 @@ function Shell({ host, session }) {
           <button className="btn btn-primary btn-block" onClick={() => setQuickAdd(true)} title="Ctrl/⌘ + N"><Plus size={16} strokeWidth={2.25} aria-hidden /> New inquiry</button>
           {NAV.map(([id, label, icon]) => (
             <button key={id} className={cx('nav', activeNav === id && 'active')} onClick={() => { history.current = []; setRoute({ page: id }); }}>
-              <span className="nav-icon" aria-hidden>{React.createElement(icon, { size: 18, strokeWidth: 1.75 })}</span>{label}
+              <span className="nav-icon" aria-hidden>{React.createElement(icon, { size: 18, strokeWidth: 1.75 })}</span>{label}{id === 'messages' && <UnreadBadge />}
             </button>
           ))}
           <div className="sidebar-foot">
@@ -212,6 +219,12 @@ function Shell({ host, session }) {
       </div>
     </AppCtx.Provider>
   );
+}
+
+function UnreadBadge() {
+  const store = useStore(['ig_threads']);
+  const n = unreadCount(store);
+  return n ? <span className="nav-badge" aria-label={`${n} unread`}>{n > 99 ? '99+' : n}</span> : null;
 }
 
 function SaveState({ store }) {

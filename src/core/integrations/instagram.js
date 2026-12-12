@@ -37,13 +37,18 @@ function api(ctx, t) {
   return t.kind === 'unified' ? { base: ep.facebookGraph, me: `/${t.ig_id}` } : { base: ep.instagram, me: '/me' };
 }
 
-async function get(ctx, t, path, params) {
+export async function get(ctx, t, path, params) {
   const { base, me } = api(ctx, t);
   return ctx.host.http({ url: `${base}${path.replace(/^\/me(?=\/|$)/, me)}?${qs({ ...params, access_token: t.access_token })}` });
 }
 
+export async function post(ctx, t, path, json) {
+  const { base, me } = api(ctx, t);
+  return ctx.host.http({ method: 'POST', url: `${base}${path.replace(/^\/me(?=\/|$)/, me)}?${qs({ access_token: t.access_token })}`, json });
+}
+
 // Meta error code 190: the token is expired or was revoked.
-function failure(r, t) {
+export function failure(r, t) {
   const e = apiError('Instagram', r);
   const code = r.json()?.error?.code;
   if (code === 190 || r.status === 401) {
@@ -101,7 +106,7 @@ export async function disconnectInstagram(ctx) {
   await ctx.host.secretDelete(TOKEN);
 }
 
-async function currentToken(ctx) {
+export async function currentToken(ctx) {
   const t = await ctx.host.secretJSON(TOKEN);
   if (!t) throw new IntegrationError('Instagram is not connected on this computer.', { reconnect: true });
   return { kind: 'instagram', ...t };

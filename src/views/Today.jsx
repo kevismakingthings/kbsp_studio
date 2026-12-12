@@ -25,7 +25,7 @@ export function Today() {
 
   const go = (it) => {
     if (it.jobId) navigate('job', it.jobId);
-    else if (it.route) navigate(it.route);
+    else if (it.route) navigate(it.route, it.threadId);
   };
 
   return (

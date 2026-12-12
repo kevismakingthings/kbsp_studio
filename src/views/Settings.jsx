@@ -310,8 +310,10 @@ function InstagramConn() {
     setToken('');
     await refresh();
     await syncIntegrations({ force: true, only: 'instagram' });
+    await syncIntegrations({ force: true, only: 'igmessages', quiet: true });
     await refresh();
   }, 'Instagram connected');
+  const dm = getIntegration(store, 'igmessages');
   return (
     <Card title={<ConnHead title="Instagram" s={s} extra={s?.username ? <span className="muted">@{s.username}</span> : null} />}>
       {s?.connected ? (
@@ -329,8 +331,11 @@ function InstagramConn() {
           {s.insightsError && <div className="banner">{s.insightsError}</div>}
           {cfg.lastError && <div className="banner banner-danger">{cfg.lastError}</div>}
           {s.skipped?.length > 0 && <p className="hint">Not available from Instagram for this account: {s.skipped.join(', ')}.</p>}
+          {dm.lastError
+            ? <div className="banner">Direct messages: {dm.lastError} <GuideLink anchor="instagram-messages">Help</GuideLink></div>
+            : dm.lastSync ? <p className="hint">Direct messages are checked every 2 minutes while the app is open (last {fmtAgo(dm.lastSync)}). They're on the Messages page.</p> : null}
           <div className="row">
-            <Button onClick={() => run(async () => { await syncIntegrations({ force: true, only: 'instagram' }); await refresh(); }, 'Instagram updated')}>Update now</Button>
+            <Button onClick={() => run(async () => { await syncIntegrations({ force: true, only: 'instagram' }); await syncIntegrations({ force: true, only: 'igmessages', quiet: true }); await refresh(); }, 'Instagram updated')}>Update now</Button>
             <Button kind="ghost-danger" onClick={async () => { if (await ask('Disconnect Instagram on this computer? Stats already saved are kept.')) { await disconnectInstagram(ctx); refresh(); } }}>Disconnect</Button>
           </div>
           <Field label="Replace the token" hint="Paste a new token here if the old one stopped working." wide>

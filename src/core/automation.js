@@ -256,6 +256,22 @@ export function needsYou(store, { today = todayStr(), now = Date.now(), integrat
     out.push({ kind: 'task', sev: t.due_on < today ? 2 : 1, jobId: job && job.id, taskId: t.id, text: t.title + (job && !t.title.includes(firstName(nameOf(job))) ? ` (${nameOf(job)})` : ''), sort: daysBetween(today, t.due_on) });
   }
 
+  // Instagram DMs waiting on you (the 24-hour reply window is Meta's rule for replying from an app)
+  for (const th of store.list('ig_threads')) {
+    if (th.hidden_at || !th.last_inbound_at || th.last_from_me) continue;
+    const closes = new Date(th.last_inbound_at).getTime() + 24 * 3600 * 1000;
+    const unread = !th.read_at || th.read_at < th.last_inbound_at;
+    if (closes <= now && !unread) continue;
+    const c = th.client_id ? clientById[th.client_id] : null;
+    const who = c ? c.name : th.username ? '@' + th.username : 'Someone';
+    const h = Math.floor((closes - now) / 3600000);
+    out.push({
+      kind: 'dm', sev: closes > now && h < 4 ? 3 : 2, threadId: th.id, route: 'messages',
+      text: `${who} messaged you on Instagram${closes > now ? ` · reply within ${h >= 1 ? h + 'h' : (Math.max(1, Math.round((closes - now) / 60000))) + 'm'}` : ''}`,
+      sort: -1,
+    });
+  }
+
   if (!integrations.instagram) {
     const last = store.list('social_snapshots', { where: { platform: 'instagram' }, order: 'date desc', limit: 1 })[0];
     const d = last ? daysBetween(last.date, today) : null;

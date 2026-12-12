@@ -49,6 +49,8 @@ export async function startBridge({ port = 0, configDir, mock = false, followUrl
         if (what === 'docuseal-complete') { mocks.state.docuseal.complete(body.id); return json(res, 200, { ok: true }); }
         if (what === 'documenso-complete') { mocks.state.documenso.complete(body.id); return json(res, 200, { ok: true }); }
         if (what === 'mock') return json(res, 200, mocks ? { base: mocks.base, docusealBase: mocks.docusealBase, documensoBase: mocks.documensoBase, documensoToken: mocks.state.documenso.token, haBase: mocks.haBase, haToken: mocks.state.ha.token, fbToken: mocks.state.fb.token } : null);
+        if (what === 'ig-dm') { const c = mocks.state.dm.incoming(body.username, body.text, { at: Date.now() - (body.hoursAgo || 0) * 3600000 }); return json(res, 200, { id: c.id }); }
+        if (what === 'ig-sent') return json(res, 200, mocks.state.dm.sent);
         if (what === 'ha-list') { const l = mocks.state.ha.addList(body.id, body.name, body); return json(res, 200, l.items); }
         if (what === 'ha-items') return json(res, 200, mocks.state.ha.lists.get(body.id).items);
         if (what === 'ha-add') return json(res, 200, mocks.state.ha.add(body.id, body.item));

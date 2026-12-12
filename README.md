@@ -17,6 +17,7 @@ What it does:
   - Drag a shoot to reschedule it.
   - Two-way sync with a “KBSP Shoots” Google Calendar.
   - Desktop reminders before each shoot.
+- **Messages.** Your Instagram DMs in the app: unread counts, a desktop notification for each new message, and replies (with your saved replies). A chat can become a new inquiry in one click, and messages from clients show up next to their jobs.
 - **Socials.**
   - Instagram followers, reach and post stats, and Google rating and reviews.
   - A posting plan that respects each client’s posting permission (proposals wait until the engagement is announced).
@@ -128,9 +129,36 @@ Meta's setup for new apps is the **Instagram API with Unified login**. (Meta no 
 7. Back in the app, click **Generate token** next to your account. Log in, pick your business portfolio and your Instagram account, and approve. Copy the token right away (it starts with `EAA`); Meta shows it only once.
 8. In KBSP Studio, go to Settings → Connections → Instagram, paste the token and press **Connect**.
 
-You can skip **Configure webhooks**, **App Review** and publishing the app: KBSP Studio only reads your own account, which works while the app stays in Development mode. If the token ever stops working (for example if the app is removed from your business portfolio), generate a new one and paste it in the same place. If a token was made without instagram_manage_insights, the app still shows followers and posts, and tells you what to add.
+You can skip **Configure webhooks**, **App Review** and publishing the app: KBSP Studio only uses your own account, which works while the app stays in Development mode. (The app checks for new messages itself, so it doesn't need webhooks.) If the token ever stops working (for example if the app is removed from your business portfolio), generate a new one and paste it in the same place. If a token was made without instagram_manage_insights, the app still shows followers and posts, and tells you what to add.
 
 Without a connection, you can still import Meta Business Suite CSV exports, or log follower counts by hand on the Socials page.
+
+#### Instagram messages
+
+The **Messages** page shows your Instagram DMs and lets you reply. It uses the same token as above, so there's no second connection. While the app is open, it checks for new messages every 2 minutes. Each new message gets a desktop notification and a count next to **Messages** in the sidebar.
+
+To turn it on:
+
+1. **Permission.** Your configuration needs **instagram_manage_messages**. Meta includes it in every new configuration, so a token made with the steps above already has it. To check, open your Meta app → Use cases → Customize → **API setup with Unified login**, then look at the configuration's permissions. If you add it there, generate a new token and paste it into Settings → Connections → Instagram.
+2. **Allow access to messages.** In the Instagram app on your phone, go to your profile → ☰ → **Settings and activity** → **Messages and story replies** → **Message controls** → **Connected tools**, and turn on **Allow access to messages**. Until it's on, Instagram refuses every messaging request.
+3. In KBSP Studio, open **Messages** and press **Check now**.
+
+On the first check, the app imports your recent conversations and marks them as read. After that, only new messages count as unread.
+
+Meta's rules for apps:
+
+- **Replies within 24 hours only.** You can reply from KBSP Studio within 24 hours of the person's last message. Each conversation shows how long is left, and **Today** lists DMs still waiting for a reply. After 24 hours, the reply box turns into a **Reply in Instagram** button. The Instagram app itself has no time limit.
+- **The person writes first.** You can't start a new conversation from the app.
+- **20 messages at a time.** Instagram returns only the latest 20 messages of each conversation. The app keeps every message it has seen, so its history grows from the day you connect.
+- **Requests folder.** Message requests (people you don't follow) that have been quiet for 30 days aren't returned.
+- **Read status.** Reading a message in KBSP Studio doesn't mark it as read on Instagram. Replying does.
+
+**Linking chats to clients.** A conversation is linked to a client automatically when the client's Instagram handle matches. You can also pick a client from the menu at the top of the conversation. To add someone new, press **New inquiry**: their @handle and last message are filled in. Replies you send to a linked client go on that client's timeline as an Instagram DM.
+
+**If messages don't appear:**
+
+- Check the message under Settings → Connections → Instagram. It names the permission or setting that's missing.
+- Your Meta app stays in Development mode, so Meta may limit which conversations it returns. If you only ever see some of them, Meta probably wants **App Review** for instagram_manage_messages: see [Meta's App Review guide](https://developers.facebook.com/documentation/instagram-platform/app-review). You can reply in the Instagram app in the meantime.
 
 ### Google reviews
 

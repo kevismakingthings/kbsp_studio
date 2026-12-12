@@ -14,7 +14,8 @@ import { documenso, documensoSite } from '../../src/core/integrations/documenso.
 import { KBContract } from '../../src/contract/contract-layout.js';
 import { forecast, geocode } from '../../src/core/integrations/weather.js';
 import { sunSummary } from '../../src/core/sun.js';
-import { syncJob } from '../../src/core/automation.js';
+import { syncJob, needsYou } from '../../src/core/automation.js';
+import { syncInstagramMessages, sendInstagramMessage, unreadCount, isUnread, markRead, replyWindow, linkClient, messagesStatus, isoTime } from '../../src/core/integrations/igmessages.js';
 import { createContract } from '../../src/core/contracts.js';
 import { addDays, today } from '../../src/core/util.js';
 
@@ -167,6 +168,90 @@ test('Instagram (Unified login, new apps): system-user token, account ID, graph.
   await assert.rejects(() => syncInstagram(ctx), (e) => e.reconnect && /stopped working/.test(e.message));
   assert.match((await instagramStatus(ctx)).lastError, /stopped working/);
   fb.revoked = false;
+});
+
+test('Instagram DMs: inbox, unread, reply in the 24-hour window, linked to the client', async () => {
+  const { ctx, host } = await setup();
+  const { store } = ctx;
+  const dm = mock.state.dm;
+  dm.convs.length = 0; dm.sent.length = 0; dm.messaging = true; dm.expand = true;
+  const hour = 3600000;
+  assert.equal(isoTime('2026-12-12T19:11:07+0000'), '2026-12-12T19:11:07.000Z');
+
+  // history from before the app was connected: imported, but not flagged unread
+  const old = dm.incoming('maya.r', 'Hi! Do you do proposals at Laguna?', { at: Date.now() - 50 * hour });
+  dm.add(old, { fromMe: true, text: 'Yes! When are you thinking?', at: Date.now() - 49 * hour });
+  dm.incoming('nate.k', 'Loved the photos 😍', { at: Date.now() - 2 * hour, image: `${mock.base}/img/x.png` });
+  const client = store.save('clients', { name: 'Nate K', instagram: '@Nate.K' });
+
+  await connectInstagram(ctx, mock.state.fb.token);
+  const r1 = await syncInstagramMessages(ctx);
+  assert.deepEqual([r1.threads, r1.newMessages, r1.notified], [2, 2, 0]);
+  assert.equal(unreadCount(store), 0, 'the first sync marks history read');
+  const threads = store.list('ig_threads', { order: 'last_at desc' });
+  assert.deepEqual(threads.map((t) => [t.username, t.last_from_me]), [['nate.k', 0], ['maya.r', 1]]);
+  const nate = threads[0], maya = threads[1];
+  assert.equal(nate.client_id, client.id, 'matched to the client by their @handle');
+  assert.equal(nate.igsid, old.user.id.replace(/1$/, '2'));
+  const pic = store.list('ig_messages', { where: { thread_id: nate.id } })[0];
+  assert.equal(pic.attachments[0].type, 'image');
+  assert.equal(nate.last_text, 'Loved the photos 😍');
+  assert.equal(store.list('ig_messages', { where: { thread_id: maya.id } }).length, 2);
+  assert.equal(replyWindow(store.get('ig_threads', maya.id)).open, false, "Maya's last message is 50h old");
+  assert.ok(replyWindow(nate).open);
+
+  // nothing new: conversations not fetched again
+  mock.state.fb.calls.length = 0;
+  const r2 = await syncInstagramMessages(ctx);
+  assert.equal(r2.newMessages, 0);
+  assert.ok(!mock.state.fb.calls.some((c) => c.startsWith('/conv_')), 'unchanged conversations are skipped');
+
+  // a new DM: unread, a desktop notification, on Today with the reply window
+  dm.incoming('maya.r', 'We picked Jan 18!', { at: Date.now() + 1500 }); // (Meta's times have whole seconds)
+  const notes = host.commands.notifications.length;
+  const r3 = await syncInstagramMessages(ctx);
+  assert.deepEqual([r3.newMessages, r3.notified], [1, 1]);
+  assert.deepEqual(host.commands.notifications.slice(notes).map((n) => n.title), ['Instagram: @maya.r']);
+  assert.equal(unreadCount(store), 1);
+  const item = needsYou(store).find((i) => i.threadId === maya.id);
+  assert.ok(needsYou(store).some((i) => i.threadId === nate.id), 'read but unanswered, window still open: listed too');
+  assert.match(item.text, /@maya\.r messaged you on Instagram · reply within 2[34]h/);
+  markRead(store, maya.id);
+  assert.equal(isUnread(store.get('ig_threads', maya.id)), false);
+
+  // reply: sent to their Instagram-scoped ID, saved, not doubled by the next sync, logged on the client
+  linkClient(store, maya.id, client.id);
+  await sendInstagramMessage(ctx, maya.id, 'Jan 18 works! Sunset is 5:12.');
+  assert.deepEqual(dm.sent.at(-1), { to: old.user.id, text: 'Jan 18 works! Sunset is 5:12.' });
+  await syncInstagramMessages(ctx);
+  const mayaMsgs = store.list('ig_messages', { where: { thread_id: maya.id } });
+  assert.equal(mayaMsgs.filter((m) => m.text === 'Jan 18 works! Sunset is 5:12.').length, 1);
+  assert.equal(store.get('ig_threads', maya.id).last_from_me, 1);
+  assert.ok(!needsYou(store).some((i) => i.threadId === maya.id), 'answered: off the Today list');
+  assert.ok(store.list('activities', { where: { client_id: client.id } }).some((a) => a.kind === 'dm' && /Jan 18 works/.test(a.body)));
+  await assert.rejects(() => sendInstagramMessage(ctx, maya.id, 'x'.repeat(1001)), /up to 1000 bytes/);
+
+  // outside the window: refused before calling Instagram; and if Instagram refuses, a clear message
+  const oldThread = store.list('ig_threads', { where: { username: 'nate.k' } })[0];
+  store.patch('ig_threads', oldThread.id, { last_inbound_at: new Date(Date.now() - 30 * hour).toISOString() });
+  await assert.rejects(() => sendInstagramMessage(ctx, oldThread.id, 'hello'), (e) => e.window && /24 hours/.test(e.message));
+  store.patch('ig_threads', oldThread.id, { last_inbound_at: new Date().toISOString() }); // app thinks it's open, Instagram disagrees
+  dm.convs.find((c) => c.user.username === 'nate.k').messages.forEach((m) => { m.at -= 30 * hour; });
+  await assert.rejects(() => sendInstagramMessage(ctx, oldThread.id, 'hello'), /within 24 hours/);
+
+  // field expansion not honoured: each new message is fetched on its own
+  dm.expand = false;
+  dm.incoming('sam.photo', 'Are you free Saturday?');
+  const r4 = await syncInstagramMessages(ctx);
+  assert.equal(r4.newMessages, 1);
+  assert.equal(store.list('ig_threads', { where: { username: 'sam.photo' } })[0].last_text, 'Are you free Saturday?');
+  dm.expand = true;
+
+  // no instagram_manage_messages: explains what to turn on
+  dm.messaging = false;
+  await assert.rejects(() => syncInstagramMessages(ctx), /instagram_manage_messages.*Allow access to messages/);
+  assert.match((await messagesStatus(ctx)).lastError, /Connected tools/);
+  dm.messaging = true;
 });
 
 test('Google reviews: rating, reviews, matched to the client, review link', async () => {
