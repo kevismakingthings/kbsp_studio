@@ -480,11 +480,12 @@ test('serviceSecrets for esign names the provider and address', async () => {
   const { ctx } = await setup();
   await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
   const s = await serviceSecrets(ctx, 'esign');
-  assert.deepEqual(s, { secrets: { documenso_api_token: 'api_KEY' }, settings: { provider: 'documenso', baseUrl: mock.documensoBase } });
+  // the time zone goes along (it isn't a secret): the server's dates follow this computer's
+  assert.deepEqual(s, { secrets: { documenso_api_token: 'api_KEY' }, settings: { provider: 'documenso', baseUrl: mock.documensoBase, timeZone: 'America/Los_Angeles' } });
   assert.equal(await localFingerprint(ctx, 'esign'), await fingerprint({ documenso_api_token: 'api_KEY' }));
   await ctx.host.secretSet('instagram_token', JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }));
   const ig = await serviceSecrets(ctx, 'instagram');
-  assert.deepEqual(ig, { secrets: { instagram_token: JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }) }, settings: {} });
+  assert.deepEqual(ig, { secrets: { instagram_token: JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }) }, settings: { timeZone: 'America/Los_Angeles' } });
 });
 
 test('serverKeyStale: only when the server has a different key, and not for IG tokens', async () => {

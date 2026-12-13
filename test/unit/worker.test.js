@@ -459,3 +459,17 @@ test('a pushed request wakes the worker', async () => {
   assert.equal(phone.store.get('service_requests', req.id).status, 'sent');
   assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Woken up']);
 });
+
+test('a server in UTC uses the time zone the computer handed over', async () => {
+  const { execFile } = await import('node:child_process');
+  const script = new URL('../support/worker-zone.js', import.meta.url).pathname;
+  const stdout = await new Promise((resolve, reject) => {
+    execFile(process.execPath, [script], { env: { ...process.env, TZ: 'UTC' }, timeout: 30000 }, (e, out, err) => (e ? reject(new Error(err || e.message)) : resolve(out)));
+  });
+  const r = JSON.parse(stdout.trim().split('\n').pop());
+  assert.deepEqual(r.start, { tz: 'UTC', zone: 'UTC', date: '2026-12-14' });
+  assert.deepEqual(r.bogus, { tz: 'UTC', zone: 'UTC' }, 'a zone that is not real is not applied');
+  assert.deepEqual(r.handed, { tz: 'America/Los_Angeles', zone: 'America/Los_Angeles', date: '2026-12-13' });
+  assert.equal(r.documensoZone, 'America/Los_Angeles');
+  assert.deepEqual(r.restart, { tz: 'America/Los_Angeles', zone: 'America/Los_Angeles', date: '2026-12-13' });
+});

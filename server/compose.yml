@@ -7,6 +7,9 @@ services:
     restart: unless-stopped
     environment:
       KBSP_SYNC_PASSWORD: ${KBSP_SYNC_PASSWORD:?Set KBSP_SYNC_PASSWORD in .env}
+      # Optional: the server uses the computer's time zone, handed over with a Server services
+      # switch. This only sets the zone it starts in until then.
+      # TZ: America/Los_Angeles
     volumes:
       - ./kbsp-sync:/data
     ports:

@@ -5,20 +5,24 @@ import { instagramStatus, tokenKind } from './integrations/instagram.js';
 import { SERVICE_LABELS, fingerprint, serverServices } from './services.js';
 
 const IG_TOKEN = 'instagram_token';
+// This computer's time zone goes along with each switch (it isn't a secret): the server runs in
+// UTC, and a contract's date and the job's dates must be the studio's.
+const timeZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch { return undefined; } };
+const withZone = (settings) => { const z = timeZone(); return z ? { ...settings, timeZone: z } : settings; };
 
 export async function serviceSecrets(ctx, name) {
   const notConnected = () => new IntegrationError(`Connect ${SERVICE_LABELS[name] || name} on this computer first.`);
   if (name === 'instagram') {
     const token = (await instagramStatus(ctx)).connected ? await ctx.host.secretGet(IG_TOKEN) : null;
     if (!token) throw notConnected();
-    return { secrets: { [IG_TOKEN]: token }, settings: {} };
+    return { secrets: { [IG_TOKEN]: token }, settings: withZone({}) };
   }
   if (name === 'esign') {
     const p = esignProvider(ctx.store);
     const st = await p.status(ctx);
     const key = st.connected ? await ctx.host.secretGet(p.secretKey) : null;
     if (!key) throw notConnected();
-    return { secrets: { [p.secretKey]: key }, settings: { provider: p.id, baseUrl: st.baseUrl } };
+    return { secrets: { [p.secretKey]: key }, settings: withZone({ provider: p.id, baseUrl: st.baseUrl }) };
   }
   throw new Error('Unknown service: ' + name);
 }

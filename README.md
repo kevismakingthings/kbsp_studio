@@ -507,6 +507,8 @@ To turn it on, update the container (`sudo docker compose pull && sudo docker co
 
 The server password is asked when you turn a switch on. That hands your Instagram or e-signing key to the server so it can send for you. The server keeps the keys in its data volume, in `worker/secrets.json` (readable only by the server's own user), and never gives them back out: not to the computers, not to the phone. Turning a switch off removes the key. If the key on the computer changes, the section says "The server has an older key. Turn the switch off and on to update it."
 
+The server also uses your computer's time zone, handed over with the switch, so a contract sent from the phone carries your date, not the server's. If you move to another time zone, turn the switch off and on.
+
 When a service is on, the section shows **Running on the server**. If it's off, the phone tells you which switch to turn on.
 
 Computers still send their own replies and contracts directly, exactly as before. If the server is down, or the switches are off, nothing changes on the computer. A reply or contract is never sent twice on its own: if the server can't be sure something went out, it says "May have been sent" and you check Instagram or your signing service before trying again.

@@ -31,6 +31,11 @@ const message = (e) => String((e && e.message) || e || '').trim() || 'Something 
 const safeId = (id) => typeof id === 'string' && /^[\w-]+$/.test(id);
 const providerLabel = (id) => (ESIGN_PROVIDERS.find((p) => p.id === id) || ESIGN_PROVIDERS[0]).label;
 const oldest = (a, b) => (a.created_at || '').localeCompare(b.created_at || '') || (a.updated_at || '').localeCompare(b.updated_at || '') || a.id.localeCompare(b.id);
+// A real IANA zone name, as Intl knows it (else null).
+const validZone = (z) => {
+  if (typeof z !== 'string' || !z.trim() || z.length > 64) return null;
+  try { return new Intl.DateTimeFormat('en', { timeZone: z.trim() }).resolvedOptions().timeZone; } catch { return null; }
+};
 const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map((key) => [key, x[key]])) : x));
 
 export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now }) {
@@ -42,6 +47,7 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
   const iso = () => new Date(now()).toISOString();
 
   let services = readServices();
+  applyZone();
   let client = null, timer = null, wakeTimer = null, running = null, queued = null;
   let first = false, stopped = false, lastDmAt = -Infinity, copyError = null;
 
@@ -57,6 +63,14 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
   async function saveServices() {
     await host.writeText(SERVICES_FILE, JSON.stringify(services, null, 2));
     pin();
+  }
+  // The container runs in UTC: dates (the contract's stamped date, Documenso's date format, the
+  // job's dates) use the time zone the computer handed over with a switch, the latest one.
+  function applyZone() {
+    const latest = SERVER_SERVICES.map((n) => services[n])
+      .filter((s) => s && s.on && validZone(s.timeZone))
+      .sort((a, b) => String(b.zoneAt || '').localeCompare(String(a.zoneAt || '')))[0];
+    if (latest) process.env.TZ = validZone(latest.timeZone);
   }
   // The e-sign provider and address handed over with the key, never the synced settings.
   function pin() {
@@ -323,8 +337,11 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
       for (const k of SECRET_NAMES[name]) if (k !== key) await host.secretDelete(k);
       await host.secretSet(key, value);
       const was = services[name];
+      const timeZone = validZone(settings && settings.timeZone);
+      if (timeZone) Object.assign(entry, { timeZone, zoneAt: iso() });
       services = { ...services, [name]: { on: true, since: was && was.on && was.since ? was.since : iso(), ...entry } };
       await saveServices();
+      applyZone();
       wake();
     },
 
