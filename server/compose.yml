@@ -1,0 +1,13 @@
+# KBSP Sync on the Proxmox box, next to Documenso. Put KBSP_SYNC_PASSWORD in a .env file beside
+# this one (a long password; you type it once on each computer in Settings → Sync).
+# The Cloudflare tunnel sends https://studio.kev-bot.me to http://localhost:8787.
+services:
+  kbsp-sync:
+    image: ghcr.io/kevismakingthings/kbsp-sync:latest
+    restart: unless-stopped
+    environment:
+      KBSP_SYNC_PASSWORD: ${KBSP_SYNC_PASSWORD:?Set KBSP_SYNC_PASSWORD in .env}
+    volumes:
+      - ./kbsp-sync:/data
+    ports:
+      - 127.0.0.1:8787:8787

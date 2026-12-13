@@ -429,6 +429,72 @@ Personal photos are only copied: nothing about them is saved in the app.
 
 The job's **Photos** card shows how many raws, edits and finished photos it has, with a button for each folder. Client pages have a **Photos** button that opens their latest shoot's folder.
 
+## Phone app and sync
+
+KBSP Studio has an Android app. It shows the same clients, jobs, calendar, to-do list and messages as the computer, works without signal, and sends your changes to the computer (and back) when it's online. It doesn't import photos; that stays on the computer.
+
+The computer and the phone keep their changes in step through **KBSP Sync**, a small service you run on your Proxmox server next to Documenso. Each device keeps its own copy of everything, so the app still works when the server or the internet is down; changes catch up once it's back. When the same thing was changed in two places, the later change wins. The earlier one is kept on the server, so nothing is lost for good.
+
+### 1. Run KBSP Sync on your Proxmox server
+
+On the Documenso machine (Docker is already installed there):
+
+```bash
+sudo mkdir -p /opt/kbsp-sync && cd /opt/kbsp-sync
+```
+
+```bash
+sudo curl -fsSLO https://raw.githubusercontent.com/kevismakingthings/kbsp_studio/main/server/compose.yml
+```
+
+Pick a long password (20 characters or more; a few random words works well). You type it once on each computer, never on the phone. Put it in a `.env` file next to the compose file:
+
+```bash
+echo 'KBSP_SYNC_PASSWORD=your-long-password-here' | sudo tee .env
+```
+
+```bash
+sudo docker compose up -d
+```
+
+The data lives in `/opt/kbsp-sync/kbsp-sync`. It's only a copy of what's on your computers, but include it in your Proxmox backups anyway. To update the service later, run `sudo docker compose pull && sudo docker compose up -d` in the same folder.
+
+### 2. Publish studio.kev-bot.me
+
+In the Cloudflare dashboard, open the tunnel you made for Documenso (**Zero Trust → Networks → Tunnels**). Under **Routes** (or **Public hostnames**), choose **Add route → Published application** and fill in: subdomain `studio`, domain `kev-bot.me`, service type **HTTP**, URL `localhost:8787`. Save.
+
+Open `https://studio.kev-bot.me/health` in a browser. It should show `{"ok":true,...}`.
+
+As with Documenso, don't put Cloudflare Access in front of it: the phone app can't get past a login page. Every device has its own key, and the server password is needed to add a computer.
+
+### 3. Connect each computer
+
+In the app, go to **Settings → Sync**. The server address is already filled in. Type the server password and a name for this computer, and press **Connect**. The first time, it uploads everything, which can take a minute on a big studio. Do the same on your other computers.
+
+The bottom of the sidebar shows when it last synced. If it says **Sync offline**, the computer can't reach the server; your work is saved on the computer and goes up when it can.
+
+### 4. Install the app on your phone
+
+1. On the phone, open the [latest release](https://github.com/kevismakingthings/kbsp_studio/releases/latest) and download the file ending in `.apk`.
+2. Open it. Android asks to allow installing apps from your browser: allow it, then install.
+3. On the computer, go to **Settings → Sync → Add a phone**. A code and a QR code appear; they work once, for 10 minutes.
+4. Open KBSP Studio on the phone and scan the QR code (or type the address and the 8-character code).
+
+The phone checks for a new version when it opens and shows a banner when there is one. Tap it to download and install the update.
+
+### What isn't on the phone
+
+- Importing photos and the photo library.
+- Sending contracts for signature, connecting Google, Instagram or Home Assistant, and other setup in Settings: do those on the computer.
+- Replying to Instagram messages: the phone shows them, but replies are sent from the computer for now.
+- Reminders and notifications still come from the computer while the app is open there.
+
+### If you lose your phone
+
+On a computer, go to **Settings → Sync** and press **Remove** next to the phone. It can't sync any more, even if someone opens the app. If you find it again, pair it again with a new code.
+
+To stop syncing a computer, press **Disconnect this computer**. Its data stays where it is.
+
 ## Moving over from the Contract Editor
 
 In the standalone Contract Editor, choose **Download backup**. Then in KBSP Studio, go to Settings → Data & backups → **Import backup file…**. Each contract becomes a client, a job and a contract, and custom templates come along too. Importing the same file twice doesn't duplicate anything.
