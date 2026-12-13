@@ -6,6 +6,7 @@ import initSqlJs from 'sql.js';
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url';
 import { createHost } from '../host/index.js';
 import { Session } from '../core/session.js';
+import { MobileApp } from './App.jsx';
 import '@fontsource-variable/inter';
 import '../styles.css';
 
@@ -15,7 +16,7 @@ async function boot() {
     const [host, SQL] = await Promise.all([createHost(), initSqlJs({ locateFile: () => wasmUrl })]);
     const session = new Session(host, SQL);
     window.__kbsp = { host, session }; // for automated checks
-    root.render(<p style={{ padding: 24 }}>KBSP Studio</p>);
+    root.render(<MobileApp host={host} session={session} />);
   } catch (e) {
     console.error(e);
     root.render(<pre className="fatal">KBSP Studio could not start:\n{String(e && e.stack ? e.stack : e)}</pre>);

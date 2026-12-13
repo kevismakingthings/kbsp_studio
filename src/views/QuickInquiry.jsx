@@ -3,9 +3,9 @@ import { useApp } from '../context.js';
 import { Modal, Button, Field, Select, useUi } from '../components/ui.jsx';
 import { SOURCES } from '../core/schema.js';
 import { TYPE_OPTIONS } from './common.jsx';
-import { logActivity, syncJob } from '../core/automation.js';
+import { createInquiry } from '../core/inquiry.js';
 import { googleStatus, freeBusy } from '../core/integrations/google.js';
-import { fmtClock, fmtTime12, today } from '../core/util.js';
+import { fmtClock, fmtTime12 } from '../core/util.js';
 
 // Availability on a date: other shoots in the app + busy times on Google Calendar.
 export function useAvailability(date, excludeJobId) {
@@ -47,22 +47,7 @@ export function QuickInquiry({ onClose, initial, onCreated }) {
 
   const save = () => {
     if (!f.name.trim()) return toast('Add a name.', { error: true });
-    let client;
-    const job = store.batch(() => {
-      const contact = f.contact.trim();
-      const extra = {};
-      if (contact) {
-        if (/@.+\./.test(contact)) extra.email = contact;
-        else if (/^@|^[a-z0-9._]+$/i.test(contact) && !/^\+?[\d\s()-]{7,}$/.test(contact)) extra.instagram = contact.replace(/^@/, '');
-        else extra.phone = contact;
-      }
-      client = match ? store.patch('clients', match.id, Object.fromEntries(Object.entries(extra).filter(([k]) => !match[k])))
-        : store.save('clients', { name: f.name.trim(), source: f.source, ...extra });
-      const j = store.save('jobs', { client_id: client.id, type: f.type, stage: 'inquiry', inquiry_date: today(), shoot_date: f.date || null, start_time: f.time || null, tentative: 1 });
-      logActivity(store, { client_id: client.id, job_id: j.id, kind: 'note', body: `Inquiry${f.source ? ' via ' + f.source : ''}${f.notes.trim() ? ': ' + f.notes.trim() : ''}` });
-      syncJob(store, j.id);
-      return j;
-    });
+    const { client, job } = createInquiry(store, f);
     onClose();
     if (onCreated) onCreated(client, job);
     else navigate('job', job.id);

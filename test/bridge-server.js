@@ -16,7 +16,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json' };
 
-export async function startBridge({ port = 0, configDir, mock = false, followUrls, volumeDirs } = {}) {
+export async function startBridge({ port = 0, configDir, mock = false, followUrls, volumeDirs, defaultDataDir } = {}) {
   configDir ||= path.join(ROOT, '.bridge-config');
   const mocks = mock ? await startMockApis() : null;
   if (mocks) {
@@ -26,7 +26,7 @@ export async function startBridge({ port = 0, configDir, mock = false, followUrl
     try { cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8')); } catch { /* new */ }
     fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, endpoints: mocks.endpoints }, null, 2));
   }
-  const commands = createCommands({ configDir, followUrls: followUrls || (mocks ? /\/google\/auth/ : null), volumeDirs: volumeDirs || (process.env.KBSP_VOLUME_DIRS ? process.env.KBSP_VOLUME_DIRS.split(':') : null) });
+  const commands = createCommands({ configDir, followUrls: followUrls || (mocks ? /\/google\/auth/ : null), volumeDirs: volumeDirs || (process.env.KBSP_VOLUME_DIRS ? process.env.KBSP_VOLUME_DIRS.split(':') : null), defaultDataDir });
   const readBody = (req) => new Promise((r) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => r(Buffer.concat(c).toString())); });
   const json = (res, status, v) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); };
 

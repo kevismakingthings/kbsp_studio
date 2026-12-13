@@ -21,7 +21,7 @@ const skipName = (n) => n.startsWith('.') || n.startsWith('~') || n.includes('.s
 
 const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
-export function createCommands({ configDir, hostname = os.hostname(), pid = process.pid, secretsFile, followUrls = null, volumeDirs = null } = {}) {
+export function createCommands({ configDir, hostname = os.hostname(), pid = process.pid, secretsFile, followUrls = null, volumeDirs = null, defaultDataDir = null } = {}) {
   let dataDir = null;
   const oauth = new Map();
   const dialogQueue = [];
@@ -110,7 +110,7 @@ export function createCommands({ configDir, hostname = os.hostname(), pid = proc
   const cmds = {
     app_info: () => ({
       hostname, pid, os: process.platform, arch: process.arch, version: PKG_VERSION, configDir, bundleType: update.bundleType,
-      homeDir: os.homedir(), defaultDataDir: path.join(os.homedir(), 'KBSP Studio'),
+      homeDir: os.homedir(), defaultDataDir: defaultDataDir || path.join(os.homedir(), 'KBSP Studio'),
     }),
     config_get: () => { try { return JSON.parse(fs.readFileSync(path.join(configDir, 'config.json'), 'utf8')); } catch { return {}; } },
     config_set: ({ value }) => atomic(path.join(configDir, 'config.json'), JSON.stringify(value, null, 2)),

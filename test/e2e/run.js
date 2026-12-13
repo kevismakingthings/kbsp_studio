@@ -20,7 +20,7 @@ function loadPlaywright() {
   for (const t of tries) { try { return createRequire(t)('playwright'); } catch { /* next */ } }
   throw new Error('Playwright not found: npm i -D playwright, or set NODE_PATH to a global install.');
 }
-const { chromium } = loadPlaywright();
+const { chromium, devices } = loadPlaywright();
 
 const SHOTS = process.env.SHOTS;
 const LIVE = process.env.DOCUMENSO_URL ? { url: process.env.DOCUMENSO_URL.replace(/\/+$/, ''), token: process.env.DOCUMENSO_TOKEN } : null;
@@ -33,6 +33,12 @@ const photoShots = path.join(tmp('kbsp-e2e-lib-'), 'KEV_BOT.dcim', "KEV_BOT'S SH
 const photoRoot = path.join(photoShots, 'CLIENTS');
 const personalRoot = path.join(path.dirname(photoShots), 'PERSONAL');
 const bridge = await startBridge({ configDir, mock: true, volumeDirs: [volumesDir] });
+// KBSP Sync, for the desktop's Settings → Sync and the phone app
+const SYNC_PASSWORD = 'e2e sync password';
+const syncServer = createSyncServer({ dbPath: path.join(tmp('kbsp-e2e-sync-'), 'sync.db'), adminPassword: SYNC_PASSWORD });
+const syncUrl = await syncServer.listen(0, '127.0.0.1');
+// The phone: its own settings and data folder, the phone page at Pixel 7 size
+const phoneBridge = await startBridge({ configDir: tmp('kbsp-e2e-phonecfg-'), defaultDataDir: path.join(tmp('kbsp-e2e-phone-'), 'studio') });
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const page = await browser.newPage({ viewport: { width: 1320, height: 860 } });
 const errors = [];
@@ -498,10 +504,8 @@ try {
   });
 
   await step('sync and add a phone', async () => {
-    const PASSWORD = 'e2e sync password';
-    const syncServer = createSyncServer({ dbPath: path.join(tmp('kbsp-e2e-sync-'), 'sync.db'), adminPassword: PASSWORD });
-    const syncUrl = await syncServer.listen(0, '127.0.0.1');
-    try {
+    const PASSWORD = SYNC_PASSWORD;
+    {
       await nav('Settings');
       await page.click('.tab:has-text("Sync")');
       await (await fieldInput('Server address')).fill(syncUrl);
@@ -544,9 +548,90 @@ try {
       await pclient.syncOnce();
       assert.equal(pclient.status.state, 'disconnected');
       pclient.stop();
+    }
+  });
+
+  await step('phone screens', async () => {
+    const ctxPhone = await browser.newContext({ ...devices['Pixel 7'] });
+    const phone = await ctxPhone.newPage();
+    phone.on('pageerror', (e) => errors.push('phone: ' + e.message));
+    phone.on('console', (m) => { if (m.type() === 'error') errors.push('phone: ' + m.text()); });
+    const phoneDb = (sql) => phone.evaluate((q) => window.__kbsp.session.store.all(q), sql);
+    const noOverflow = async (what) => {
+      const [sw, w] = await phone.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+      assert.ok(sw <= w, `${what}: page is ${sw}px wide on a ${w}px screen`);
+      if (SHOTS) await phone.screenshot({ path: path.join(SHOTS, `phone-${what}.png`) });
+    };
+    const tab = async (name) => { await phone.locator('.m-tabs button', { hasText: name }).click(); await phone.locator('.m-tabs button.active', { hasText: name }).waitFor(); };
+    try {
+      // first run: pair with a code from the desktop
+      await phone.goto(phoneBridge.url + '/mobile.html');
+      await phone.locator('.m-pair').waitFor();
+      await noOverflow('pair');
+      const { code } = await page.evaluate(() => window.__kbsp.sync.newPairingCode());
+      await phone.getByLabel('Server address').fill(syncUrl);
+      await phone.getByLabel('Pairing code').fill(code.slice(0, 4) + ' ' + code.slice(4).toLowerCase());
+      await phone.getByRole('button', { name: 'Connect' }).click();
+
+      // Today: Nathan's shoot, with directions
+      await phone.locator('.m-tabs').waitFor({ timeout: 20000 });
+      const shoot = phone.locator('.m-shoot', { hasText: 'Nathan Park' });
+      await shoot.waitFor();
+      await shoot.getByRole('button', { name: 'Directions' }).click();
+      const opened = await phoneBridge.commands.opened;
+      assert.ok(opened.some((o) => o.kind === 'url' && /google\.com\/maps.*Crystal/.test(o.target)), JSON.stringify(opened));
+      await noOverflow('today');
+
+      // the job: stage, a payment, a receipt
+      await shoot.locator('.m-shoot-main').click();
+      await phone.locator('.m-job').waitFor();
+      await phone.getByLabel('Stage').selectOption('shot');
+      await phone.getByRole('button', { name: 'Record payment' }).click();
+      await phone.getByLabel('Amount').fill('120');
+      await phone.getByLabel('Method').selectOption('Zelle');
+      await phone.getByRole('button', { name: 'Save payment' }).click();
+      await phone.locator('.m-payment', { hasText: '$120 Balance · Zelle' }).waitFor();
+      await noOverflow('job');
+      await phone.getByRole('button', { name: 'Back' }).click();
+
+      // pipeline, calendar, messages
+      await tab('Pipeline');
+      await phone.locator('.m-row', { hasText: 'Nathan Park' }).first().waitFor();
+      await noOverflow('pipeline');
+      await tab('Calendar');
+      await phone.locator('.m-day', { hasText: 'Nathan Park' }).first().waitFor();
+      await noOverflow('calendar');
+      await tab('Messages');
+      await phone.locator('.m-row').first().click();
+      await phone.locator('.m-msg').first().waitFor();
+      await phone.getByRole('button', { name: 'Reply in Instagram' }).waitFor();
+      await noOverflow('messages');
+      await phone.getByRole('button', { name: 'Back' }).click();
+
+      // a to-do and a new inquiry
+      await tab('To-do');
+      await phone.getByLabel('New to-do').fill('Pick up the ring box');
+      await phone.getByRole('button', { name: 'Add' }).click();
+      await phone.locator('.m-todo', { hasText: 'Pick up the ring box' }).waitFor();
+      await noOverflow('todo');
+      await phone.getByRole('button', { name: 'New inquiry' }).click();
+      await phone.getByLabel('Name').fill('Ana Ruiz');
+      await phone.getByLabel('Phone, email or @instagram').fill('@ana.ruiz');
+      await phone.getByRole('button', { name: 'Add inquiry' }).click();
+      await phone.locator('.m-job', { hasText: 'Ana Ruiz' }).waitFor();
+      await noOverflow('new-inquiry');
+
+      // everything reaches the desktop
+      await phone.evaluate(() => window.__kbsp.sync.syncOnce());
+      assert.deepEqual(await phoneDb('select count(*) as n from sync_outbox'), [{ n: 0 }], 'phone sent everything');
+      await page.evaluate(() => window.__kbsp.sync.syncOnce());
+      const [job] = await db("select j.stage from jobs j join clients c on c.id = j.client_id where c.name = 'Nathan Park' and j.type = 'proposal'");
+      assert.equal(job.stage, 'shot');
+      assert.equal((await db("select count(*) as n from payments where amount = 120 and kind = 'balance' and method = 'Zelle' and received_at is not null"))[0].n, 1);
+      assert.equal((await db("select count(*) as n from tasks where title = 'Pick up the ring box'"))[0].n, 1);
+      assert.equal((await db("select count(*) as n from clients where name = 'Ana Ruiz' and instagram = 'ana.ruiz'"))[0].n, 1);
     } finally {
-      await page.evaluate(() => window.__kbsp.sync.stop());
-      await syncServer.close();
+      await ctxPhone.close();
     }
   });
 
@@ -555,7 +640,7 @@ try {
     await page.reload();
     await page.waitForSelector('.sidebar');
     const [n] = await db('select count(*) as n from jobs');
-    assert.equal(n.n, 2); // Nathan's booking and the inquiry from Instagram
+    assert.equal(n.n, 3); // Nathan's booking, the inquiry from Instagram, Ana's inquiry from the phone
     const [m] = await db('select count(*) as n from ig_messages');
     assert.equal(m.n, 3);
   });
@@ -570,6 +655,8 @@ try {
   if (errors.length) console.log('console errors:\n  ' + errors.join('\n  '));
   await browser.close();
   await bridge.close();
+  await phoneBridge.close();
+  await syncServer.close();
 }
 console.log(failed ? '\nE2E FAILED' : `\nE2E passed (${steps.length} steps)`);
 process.exit(failed ? 1 : 0);
