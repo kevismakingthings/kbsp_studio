@@ -23,7 +23,7 @@ import { syncAll } from './core/automation.js';
 import { sendDueReminders } from './core/reminders.js';
 import { googleStatus, syncGoogle } from './core/integrations/google.js';
 import { instagramStatus, syncInstagram } from './core/integrations/instagram.js';
-import { messagesStatus, syncInstagramMessages, unreadCount } from './core/integrations/igmessages.js';
+import { messagesStatus, syncInstagramMessages, notifyNewMessages, unreadCount } from './core/integrations/igmessages.js';
 import { reviewsStatus, syncReviews } from './core/integrations/places.js';
 import { checkAllPending } from './core/integrations/esign.js';
 import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
@@ -111,10 +111,15 @@ function Shell({ host, session }) {
     const onFocus = () => { if (!store.readOnly) sync.syncOnce(); };
     window.addEventListener('focus', onFocus);
     window.__kbsp = { ...(window.__kbsp || {}), sync };
-    // a sync that brought changes in may have flagged a contract the server sent: fetch its copy now
-    const offSynced = sync.on('synced', ({ pulled }) => { if (pulled) fetchCopies(); });
+    // a sync that brought changes in may have flagged a contract the server sent: fetch its copy now;
+    // and new messages the server found are notified here (only while it checks DMs for us)
+    const offSynced = sync.on('synced', ({ pulled }) => {
+      if (!pulled) return;
+      fetchCopies();
+      if (!store.readOnly) notifyNewMessages(ctx, { notify: serverChecksDms(store, Date.parse(store.stamp())) }).catch((e) => console.warn('igmessages', e));
+    });
     return () => { if (typeof offSynced === 'function') offSynced(); sync.stop(); window.removeEventListener('focus', onFocus); };
-  }, [sync, store, fetchCopies]);
+  }, [ctx, sync, store, fetchCopies]);
   useEffect(() => { window.__kbsp = { ...(window.__kbsp || {}), updater }; }, [updater]);
 
   const navigate = useCallback((page, id, extra) => {
@@ -143,7 +148,9 @@ function Shell({ host, session }) {
     await step('google', googleStatus, syncGoogle, 10 * 60 * 1000);
     await step('instagram', instagramStatus, syncInstagram, 6 * 3600 * 1000);
     // the sync server checks DMs while its Instagram switch is on: stand down (by the server's clock)
-    if (!serverChecksDms(store, Date.parse(store.stamp()))) await step('igmessages', messagesStatus, syncInstagramMessages, 90 * 1000);
+    // (its own check notified already: the mark for messages the server finds moves past them)
+    const checkDms = async (c) => { const r = await syncInstagramMessages(c); await notifyNewMessages(c, { notify: false }); return r; };
+    if (!serverChecksDms(store, Date.parse(store.stamp()))) await step('igmessages', messagesStatus, checkDms, 90 * 1000);
     else if (force && only === 'igmessages') await sync.syncOnce(); // "Check now": bring in what the server found
     await step('places', reviewsStatus, syncReviews, 24 * 3600 * 1000);
     await step('homeassistant', haStatus, syncHomeAssistant, 2 * 60 * 1000);
