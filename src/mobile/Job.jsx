@@ -107,20 +107,25 @@ function ContractStatus({ job }) {
       </Section>
     );
   }
-  const req = latestRequest(store, 'esign_send', { contract_id: c.id });
-  const view = req ? requestView(store, req) : null;
+  const draft = c.status === 'draft';
+  let req = latestRequest(store, 'esign_send', { contract_id: c.id });
+  let view = req ? requestView(store, req) : null;
+  // once the contract has left draft (maybe sent from the computer), a request that isn't sent
+  // is history: no label, and never a second send
+  if (!draft && !(view && view.state === 'sent')) { req = null; view = null; }
   const sentOut = view && view.state === 'sent';
   const client = store.get('clients', job.client_id);
   const link = sentOut && req.result && req.result.link;
   const owner = sentOut && req.result && req.result.ownerLink;
   const retry = () => {
+    if (!draft) return;
     try { queueRequest(store, 'esign_send', { ...req.payload, retry_of: req.id }); } catch (e) { fail(e); }
   };
   const copy = async () => {
     try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch { toast('Could not copy the link.', { error: true }); }
   };
   let body = null;
-  if (c.status === 'draft' && (!req || view.state === 'failed')) {
+  if (draft && (!req || view.state === 'failed')) {
     body = (
       <>
         {view && <p className="hint">{view.label}</p>}
@@ -132,18 +137,18 @@ function ContractStatus({ job }) {
     body = (
       <>
         <p className="hint">{view.label}</p>
-        {(view.state === 'failed' || view.state === 'unknown') && <button type="button" className="btn m-wide" onClick={retry}>Try again</button>}
+        {draft && (view.state === 'failed' || view.state === 'unknown') && <button type="button" className="btn m-wide" onClick={retry}>Try again</button>}
       </>
     );
   } else if (sentOut) {
     body = (
       <>
         <p className="hint">{req.payload.send_email && req.payload.email ? `Sent to ${req.payload.email}` : 'Link ready'}</p>
-        {(link || owner) && (
+        {(link || (owner && c.status === 'sent')) && (
           <div className="m-contract-actions">
             {link && !req.payload.send_email && client && client.phone && <button type="button" className="btn" onClick={() => host.openUrl(`sms:${digits(client.phone)}?body=${encodeURIComponent(link)}`)}>Text the link</button>}
             {link && !req.payload.send_email && <button type="button" className="btn" onClick={copy}>Copy link</button>}
-            {owner && <button type="button" className="btn" onClick={() => host.openUrl(owner)}>Sign it first</button>}
+            {owner && c.status === 'sent' && <button type="button" className="btn" onClick={() => host.openUrl(owner)}>Sign it first</button>}
           </div>
         )}
       </>

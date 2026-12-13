@@ -149,7 +149,10 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
       const r = await sendInstagramMessage(ctx, p.thread_id, p.text);
       return { messageId: r.messageId };
     }
-    if (!store.get('contracts', p.contract_id)) throw new Error("This contract isn't on the server. Try again once the phone has synced.");
+    const contract = store.get('contracts', p.contract_id);
+    if (!contract) throw new Error("This contract isn't on the server. Try again once the phone has synced.");
+    // never a second send: only a draft goes out (a send that may have gone through marks it sent)
+    if (contract.status !== 'draft') throw new Error('This contract was already sent.');
     copyError = null;
     const r = await sendForSignature(ctx, p.contract_id, { email: p.email, sendEmail: p.send_email });
     setRunState('esign', { lastError: copyError });

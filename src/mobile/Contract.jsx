@@ -1,13 +1,13 @@
 // Check a contract on the phone before it goes out: fix the shoot details, line items and deposit,
 // preview the exact PDF, then queue it for the sync server to send for signature.
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useApp, useStore } from '../context.js';
 import { Empty, Field, Input, useUi } from '../components/ui.jsx';
 import { KBContract } from '../contract/contract-layout.js';
 import { allFields, renderContractPdf } from '../core/contracts.js';
 import { syncJob } from '../core/automation.js';
 import { getBusiness } from '../core/seed.js';
-import { queueRequest } from '../core/requests.js';
+import { latestRequest, queueRequest, requestView } from '../core/requests.js';
 import { today } from '../core/util.js';
 import { Section } from './common.jsx';
 
@@ -22,10 +22,14 @@ export function ContractCheck({ id }) {
   const job = row ? store.get('jobs', row.job_id) : null;
   const client = job ? store.get('clients', job.client_id) : null;
   const [mode, setMode] = useState('email');
+  const busy = useRef(false);
   const [email, setEmail] = useState(client?.email || '');
   if (!row || !job) return <div className="m-page"><Empty>This contract was deleted.</Empty></div>;
   const data = row.data;
   const locked = row.status !== 'draft';
+  const prior = latestRequest(store, 'esign_send', { contract_id: id });
+  const inFlight = !!prior && requestView(store, prior).state !== 'failed';
+  const canSend = !locked && !inFlight;
   const edit = (fn) => {
     const next = clone(store.get('contracts', id).data);
     fn(next);
@@ -46,12 +50,14 @@ export function ContractCheck({ id }) {
   });
 
   const send = () => {
+    if (busy.current || !canSend) return;
     const to = email.trim();
     if (mode === 'email' && !/^\S+@\S+$/.test(to)) return toast('Enter the email address to send it to.', { error: true });
     try {
-      queueRequest(store, 'esign_send', { contract_id: id, email: mode === 'email' ? to : '', send_email: mode === 'email' });
+      busy.current = true;
+      queueRequest(store, 'esign_send', { contract_id: id, email: mode === 'email' ? to : '', send_email: mode === 'email', ...(prior ? { retry_of: prior.id } : {}) });
       back();
-    } catch (e) { toast(e.message || String(e), { error: true }); }
+    } catch (e) { busy.current = false; toast(e.message || String(e), { error: true }); }
   };
 
   return (
@@ -61,12 +67,13 @@ export function ContractCheck({ id }) {
         <div className="muted">{client ? client.name : ''}</div>
       </div>
       {locked && <p className="hint">This contract is {row.status}; it can't be changed here.</p>}
+      {!locked && inFlight && <p className="hint">A send for this contract is already {requestView(store, prior).state === 'sent' ? 'done' : 'on its way'}.</p>}
 
       <Section title="Details">
         {allFields(data.template).map((f) => (EDITABLE.has(f.type) && !locked
           ? (
             <Field key={f.key} label={String(f.label || f.key).replace(/:$/, '')}>
-              <Input type={f.type === 'text' ? 'text' : f.type} value={fieldVal(f) || ''} onCommit={(v) => edit((d) => { d.fields[f.key] = v; })} />
+              <Input type={f.type === 'text' ? 'text' : f.type} value={fieldVal(f) || ''} onCommit={(v) => edit((d) => { (d.fields ||= {})[f.key] = v; })} />
             </Field>
           ) : (
             <Field key={f.key} label={String(f.label || f.key).replace(/:$/, '')}>
@@ -84,14 +91,14 @@ export function ContractCheck({ id }) {
         ))}
         <div className="m-total"><span>Total</span><b>{total.known ? KBContract.fmtMoney(total.total) : 'a price is blank'}</b></div>
         <Field label="Deposit %">
-          <input type="number" inputMode="numeric" min="0" max="100" step="5" disabled={locked} defaultValue={data.retainerPct}
-            onBlur={(e) => { const n = Math.min(100, Math.max(0, Number(e.target.value) || 0)); if (n !== data.retainerPct) edit((d) => { d.retainerPct = n; }); }} />
+          <input key={data.retainerPct} type="number" inputMode="numeric" min="0" max="100" step="5" disabled={locked} defaultValue={data.retainerPct}
+            onBlur={(e) => { const n = Math.min(100, Math.max(0, Number(e.target.value) || 0)); if (n !== store.get('contracts', id).data.retainerPct) edit((d) => { d.retainerPct = n; }); }} />
         </Field>
       </Section>
 
       <button type="button" className="btn m-wide" onClick={preview}>Preview</button>
 
-      {!locked && (
+      {canSend && (
         <Section title="Send for signature">
           <label className="m-radio"><input type="radio" name="how" checked={mode === 'email'} onChange={() => setMode('email')} /> Email it to</label>
           {mode === 'email' && <input type="email" inputMode="email" autoCapitalize="none" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email" />}

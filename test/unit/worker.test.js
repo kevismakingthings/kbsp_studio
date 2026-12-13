@@ -391,6 +391,25 @@ test('contract send that loses the connection becomes unknown', async () => {
   await s.done();
 });
 
+test('a contract that is no longer a draft is never sent again', async () => {
+  const s = await studio();
+  const c = await withContract(s);
+  await s.worker.setService('esign', { secrets: { documenso_api_token: mock.state.documenso.token }, settings: { provider: 'documenso', baseUrl: mock.documensoBase } });
+  await s.worker.start(s.url);
+  s.desk.store.patch('contracts', c.id, { status: 'sent' });
+  await s.desk.client.syncOnce();
+  await s.phone.client.syncOnce();
+  const before = mock.state.documenso.lastFile;
+  const req = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.deepEqual([r.status, r.error], ['failed', 'This contract was already sent.']);
+  assert.equal(mock.state.documenso.lastFile, before);
+  await s.done();
+});
+
 test('offline: the sending mark is not pushed, so the request goes back to queued and nothing is sent', async () => {
   const s = await studio();
   const th = await withThread(s);
