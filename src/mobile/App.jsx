@@ -17,6 +17,7 @@ import { Pipeline } from './Pipeline.jsx';
 import { Calendar } from './Calendar.jsx';
 import { Todo } from './Todo.jsx';
 import { Job } from './Job.jsx';
+import { ContractCheck } from './Contract.jsx';
 import { Client } from './Client.jsx';
 import { NewInquiry } from './NewInquiry.jsx';
 import { UpdateBanner } from './UpdateBanner.jsx';
@@ -105,6 +106,7 @@ function Shell({ host, session }) {
     calendar: () => <Calendar />,
     todo: () => <Todo />,
     job: () => <Job id={route.id} />,
+    contract: () => <ContractCheck id={route.id} />,
     client: () => <Client id={route.id} />,
     inquiry: () => <NewInquiry />,
   };
