@@ -2,7 +2,9 @@
 // database and swaps changed records here. See docs/superpowers/specs/2026-12-13-mobile-companion-design.md.
 import http from 'node:http';
 import crypto from 'node:crypto';
+import path from 'node:path';
 import { openDb } from './db.js';
+import { createWorker } from './worker.js';
 import { mergeRecord } from '../src/core/sync/merge.js';
 
 const MAX_BODY = 10 * 1024 * 1024;
@@ -17,7 +19,7 @@ const safeEqual = (a, b) => { const x = Buffer.from(sha(a)), y = Buffer.from(sha
 
 class HttpError extends Error { constructor(status, body) { super(body.error || String(status)); this.status = status; this.body = body; } }
 
-export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
+export function createSyncServer({ dbPath, adminPassword, now = Date.now, worker: workerOpts }) {
   if (!adminPassword || adminPassword.length < 8) throw new Error('Set KBSP_SYNC_PASSWORD (at least 8 characters).');
   const store = openDb(dbPath);
   const fails = new Map(); // ip -> [times]
@@ -27,10 +29,12 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
   const limited = (ip) => { const t = now(); const list = (fails.get(ip) || []).filter((x) => t - x < 60000); fails.set(ip, list); return list.length >= TRIES_PER_MINUTE; };
   const failed = (ip) => { fails.get(ip).push(now()); };
 
-  const newDevice = (name) => {
+  let worker = null;
+
+  const newDevice = (name, kind = null) => {
     const token = crypto.randomBytes(32).toString('base64url');
     const id = 'dev_' + crypto.randomBytes(8).toString('hex');
-    store.st.addDevice.run(id, String(name || 'Device').slice(0, 80), sha(token), iso(), iso());
+    store.st.addDevice.run(id, String(name || 'Device').slice(0, 80), sha(token), iso(), iso(), kind);
     return { token, deviceId: id };
   };
 
@@ -40,6 +44,24 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
     if (!d || d.revoked_at) throw new HttpError(401, { error: m ? 'revoked' : 'unauthorized' }); // an unknown token is one that was removed
     store.st.seen.run(iso(), d.id);
     return d;
+  };
+
+  // Keys are handed over with the device token and the server password (same limiter as POST /devices).
+  const needPassword = (req, body) => {
+    const ip = clientIp(req);
+    if (limited(ip)) throw new HttpError(429, { error: 'Too many tries. Wait a minute.' });
+    if (!body.password || !safeEqual(String(body.password), adminPassword)) { failed(ip); throw new HttpError(401, { error: 'Wrong password' }); }
+  };
+  const needWorker = () => { if (!worker) throw new HttpError(404, { error: 'This server has no services' }); return worker; };
+  const SERVICES = ['instagram', 'esign'];
+
+  const startWorker = async (url) => {
+    const w = await createWorker({ dir: workerOpts.dir || path.join(path.dirname(dbPath), 'worker'), SQL: workerOpts.SQL, endpoints: workerOpts.endpoints || {}, now });
+    worker = w;
+    const creds = await w.credentials();
+    const row = creds && store.st.deviceById.get(creds.deviceId);
+    if (!row || row.revoked_at) await w.setCredentials(newDevice('KBSP Sync server', 'worker'));
+    await w.start(url);
   };
 
   const routes = {
@@ -84,6 +106,7 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
         if (m.loser) store.addHistory(m.loser, at);
         return { table: r.table, id: r.id, accepted: m.accepted };
       }));
+      if (worker && records.some((r) => r.table === 'service_requests')) worker.wake();
       return { results };
     },
     'GET /pull': (req, body, url) => {
@@ -105,18 +128,46 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
       let arg = null;
       const del = /^\/devices\/([\w-]+)$/.exec(url.pathname);
       if (!route && req.method === 'DELETE' && del) {
-        route = (r) => { auth(r); store.st.revoke.run(iso(), del[1]); return { ok: true }; };
+        route = (r) => {
+          auth(r);
+          const target = store.st.deviceById.get(del[1]);
+          if (target && target.kind === 'worker') throw new HttpError(403, { error: 'The server\'s own device can\'t be removed.' });
+          store.st.revoke.run(iso(), del[1]); return { ok: true }; };
         arg = del[1];
+      }
+      const svc = /^\/services\/([\w-]+)$/.exec(url.pathname);
+      if (!route && svc && (req.method === 'PUT' || req.method === 'DELETE')) {
+        route = (r, b) => {
+          auth(r);
+          needPassword(r, b);
+          const w = needWorker();
+          if (!SERVICES.includes(svc[1])) throw new HttpError(404, { error: 'Not found' });
+          if (r.method === 'DELETE') return w.removeService(svc[1]).then(() => ({ ok: true }));
+          return w.setService(svc[1], { secrets: b.secrets, settings: b.settings }).then(() => ({ ok: true }), (e) => { throw new HttpError(400, { error: String((e && e.message) || 'Bad service settings') }); });
+        };
+      }
+      const file = /^\/files\/contracts\/([^/]+)$/.exec(url.pathname);
+      if (!route && file && req.method === 'GET') {
+        route = (r) => {
+          auth(r);
+          const copy = worker && worker.sentCopy(decodeURIComponent(file[1]));
+          if (!copy) throw new HttpError(404, { error: 'Not found' });
+          return { raw: copy };
+        };
       }
       if (!route) throw new HttpError(404, { error: 'Not found' });
       let body = {};
-      if (req.method === 'POST') {
+      if (req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE') {
         const chunks = [];
         let size = 0;
         for await (const c of req) { size += c.length; if (size > MAX_BODY) throw new HttpError(413, { error: 'Too big' }); chunks.push(c); }
         try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch { throw new HttpError(400, { error: 'Bad JSON' }); }
       }
-      send(200, await route(req, body, url, arg));
+      const out = await route(req, body, url, arg);
+      if (out && out.raw) {
+        res.writeHead(200, { 'content-type': 'application/pdf', 'x-file-name': encodeURIComponent(out.raw.fileName), 'cache-control': 'no-store' });
+        res.end(out.raw.bytes);
+      } else send(200, out);
     } catch (e) {
       if (e instanceof HttpError) send(e.status, e.body);
       else { console.error(e); send(500, { error: 'Server error' }); }
@@ -124,7 +175,15 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now }) {
   });
 
   return {
-    listen: (port = 8787, host) => new Promise((resolve) => server.listen(port, host, () => resolve(`http://127.0.0.1:${server.address().port}`))),
-    close: () => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => { store.close(); resolve(); }); }),
+    get worker() { return worker; },
+    listen: async (port = 8787, host) => {
+      const url = await new Promise((resolve) => server.listen(port, host, () => resolve(`http://127.0.0.1:${server.address().port}`)));
+      if (workerOpts) await startWorker(url);
+      return url;
+    },
+    close: async () => {
+      if (worker) await worker.stop().catch((e) => console.error('KBSP Sync worker stop:', e && e.message));
+      await new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => { store.close(); resolve(); }); });
+    },
   };
 }

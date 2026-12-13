@@ -147,3 +147,104 @@ test('bad requests', async () => {
   assert.equal((await s.call('GET', '/nope', { token })).status, 404);
   await s.srv.close();
 });
+
+// ---- server services (the worker inside the server) ----
+import { loadSql } from '../support/node-host.js';
+const PW = 'correct horse battery';
+
+async function withWorker() {
+  const SQL = await loadSql();
+  const dbPath = path.join(tmpDir('kbsp-sync-'), 'sync.db');
+  const srv = createSyncServer({ dbPath, adminPassword: PW, worker: { SQL } });
+  const url = await srv.listen(0, '127.0.0.1');
+  const call = async (method, p, { body, token } = {}) => {
+    const res = await fetch(url + p, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: res.status, text: await res.text(), headers: res.headers };
+  };
+  const json = (r) => JSON.parse(r.text);
+  const { token } = json(await call('POST', '/devices', { body: { password: PW, name: 'Mac' } }));
+  return { srv, url, call, json, token, SQL, dbPath };
+}
+const IG = { secrets: { 'instagram_token': 'SECRET-TOKEN-123' } };
+
+test('services need the password', async () => {
+  const s = await withWorker();
+  const put = (body, token = s.token) => s.call('PUT', '/services/instagram', { token, body });
+  assert.equal((await put({ password: PW, ...IG }, null)).status, 401);
+  assert.equal((await put({ ...IG })).status, 401);
+  const wrong = await put({ password: 'nope nope', ...IG });
+  assert.deepEqual([wrong.status, s.json(wrong).error], [401, 'Wrong password']);
+  assert.equal((await put({ password: PW, ...IG })).status, 200);
+  assert.equal((await s.call('DELETE', '/services/instagram', { token: s.token, body: { password: 'nope nope' } })).status, 401);
+  assert.equal((await s.call('DELETE', '/services/instagram', { token: s.token, body: { password: PW } })).status, 200);
+  assert.equal((await s.call('PUT', '/services/nothing', { token: s.token, body: { password: PW } })).status, 404);
+  const bad = await put({ password: PW, secrets: {} });
+  assert.equal(bad.status, 400);
+  assert.ok(!bad.text.includes('SECRET'));
+  for (let i = 0; i < 10; i++) await put({ password: 'nope nope' });
+  assert.equal((await put({ password: PW, ...IG })).status, 429);
+  await s.srv.close();
+});
+
+test('no worker: services answer 404', async () => {
+  const s = await start();
+  const { json } = await s.call('POST', '/devices', { body: { password: 'correct horse battery', name: 'Mac' } });
+  const r = await s.call('PUT', '/services/instagram', { token: json.token, body: { password: 'correct horse battery', secrets: {} } });
+  assert.deepEqual([r.status, r.json.error], [404, 'This server has no services']);
+  await s.srv.close();
+});
+
+test('keys never come back, and the worker device is hidden', async () => {
+  const s = await withWorker();
+  const seen = [];
+  seen.push((await s.call('PUT', '/services/instagram', { token: s.token, body: { password: PW, ...IG } })).text);
+  seen.push((await s.call('GET', '/devices', { token: s.token })).text);
+  seen.push((await s.call('GET', '/pull?since=0', { token: s.token })).text);
+  seen.push((await s.call('GET', '/health')).text);
+  for (const t of seen) assert.ok(!t.includes('SECRET-TOKEN-123'));
+  assert.deepEqual(s.json(await s.call('GET', '/devices', { token: s.token })).map((d) => d.name), ['Mac']);
+  await s.srv.close();
+});
+
+test('worker device can\'t be removed', async () => {
+  const s = await withWorker();
+  const { deviceId } = await s.srv.worker.credentials();
+  const r = await s.call('DELETE', '/devices/' + deviceId, { token: s.token });
+  assert.equal(r.status, 403);
+  await s.srv.close();
+});
+
+test('a revoked worker device is replaced on start', async () => {
+  const SQL = await loadSql();
+  const dbPath = path.join(tmpDir('kbsp-sync-'), 'sync.db');
+  const a = createSyncServer({ dbPath, adminPassword: PW, worker: { SQL } });
+  await a.listen(0, '127.0.0.1');
+  const first = (await a.worker.credentials()).deviceId;
+  await a.close();
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath);
+  db.prepare('UPDATE devices SET revoked_at = ? WHERE id = ?').run('2026-01-01T00:00:00.000Z', first);
+  db.close();
+  const b = createSyncServer({ dbPath, adminPassword: PW, worker: { SQL } });
+  await b.listen(0, '127.0.0.1');
+  const second = (await b.worker.credentials()).deviceId;
+  assert.notEqual(second, first);
+  await b.close();
+});
+
+test('sent copy download', async () => {
+  const s = await withWorker();
+  const root = path.join(path.dirname(s.dbPath), 'worker', 'files', 'contracts');
+  fs.mkdirSync(root, { recursive: true });
+  const bytes = Buffer.from([0x25, 0x50, 0x44, 0x46, 0, 255, 1, 2]);
+  fs.writeFileSync(path.join(root, 'c1.pdf'), bytes);
+  fs.writeFileSync(path.join(root, 'c1.json'), JSON.stringify({ fileName: 'Nathan – Contract.pdf' }));
+  const res = await fetch(s.url + '/files/contracts/c1', { headers: { authorization: `Bearer ${s.token}` } });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'application/pdf');
+  assert.equal(decodeURIComponent(res.headers.get('x-file-name')), 'Nathan – Contract.pdf');
+  assert.ok(Buffer.from(await res.arrayBuffer()).equals(bytes));
+  assert.equal((await s.call('GET', '/files/contracts/other', { token: s.token })).status, 404);
+  assert.equal((await s.call('GET', '/files/contracts/c1')).status, 401);
+  await s.srv.close();
+});

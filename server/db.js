@@ -18,6 +18,7 @@ export function openDb(dbPath) {
     CREATE TABLE IF NOT EXISTS codes (code TEXT PRIMARY KEY, expires_at TEXT, used_at TEXT, created_by TEXT);
     CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
   `);
+  if (!db.prepare('PRAGMA table_info(devices)').all().some((c) => c.name === 'kind')) db.exec('ALTER TABLE devices ADD COLUMN kind TEXT');
   const q = (sql) => db.prepare(sql);
   const st = {
     getRec: q('SELECT * FROM records WHERE tbl = ? AND id = ?'),
@@ -29,10 +30,11 @@ export function openDb(dbPath) {
     setSeq: q("INSERT INTO meta (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v"),
     addHist: q('INSERT INTO history (tbl, id, record, at) VALUES (?,?,?,?)'),
     trimHist: q('DELETE FROM history WHERE tbl = ? AND id = ? AND hid NOT IN (SELECT hid FROM history WHERE tbl = ? AND id = ? ORDER BY hid DESC LIMIT 20)'),
-    addDevice: q('INSERT INTO devices (id, name, token_hash, created_at, last_seen) VALUES (?,?,?,?,?)'),
+    addDevice: q('INSERT INTO devices (id, name, token_hash, created_at, last_seen, kind) VALUES (?,?,?,?,?,?)'),
+    deviceById: q('SELECT * FROM devices WHERE id = ?'),
     deviceByToken: q('SELECT * FROM devices WHERE token_hash = ?'),
     seen: q('UPDATE devices SET last_seen = ? WHERE id = ?'),
-    devices: q('SELECT id, name, created_at, last_seen FROM devices WHERE revoked_at IS NULL ORDER BY created_at'),
+    devices: q("SELECT id, name, created_at, last_seen FROM devices WHERE revoked_at IS NULL AND (kind IS NULL OR kind != 'worker') ORDER BY created_at"),
     revoke: q('UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'),
     addCode: q('INSERT INTO codes (code, expires_at, created_by) VALUES (?,?,?)'),
     getCode: q('SELECT * FROM codes WHERE code = ?'),

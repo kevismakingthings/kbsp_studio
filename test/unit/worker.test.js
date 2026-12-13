@@ -415,3 +415,26 @@ test('offline: the sending mark is not pushed, so the request goes back to queue
   assert.equal(mock.state.dm.sent.length, 1);
   await s.done();
 });
+
+test('a pushed request wakes the worker', async () => {
+  const dm = mock.state.dm;
+  dm.convs.length = 0; dm.sent.length = 0; dm.messaging = true; dm.expand = true;
+  const srv = createSyncServer({ dbPath: path.join(tmpDir('kbsp-sync-'), 'sync.db'), adminPassword: PASSWORD, worker: { SQL, endpoints: mock.endpoints } });
+  const url = await srv.listen(0, '127.0.0.1');
+  open.push(() => srv.close());
+  const desk = await device('Mac');
+  await desk.client.connect({ url, password: PASSWORD, deviceName: 'Mac' });
+  const phone = await device('Pixel');
+  await phone.client.pair({ url, code: (await desk.client.newPairingCode()).code, deviceName: 'Pixel' });
+  const s = { desk, phone };
+  const th = await withThread(s);
+  const res = await fetch(url + '/services/instagram', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${await desk.ctx.host.secretGet('sync-token')}` }, body: JSON.stringify({ password: PASSWORD, ...(await serviceSecrets(desk.ctx, 'instagram')) }) });
+  assert.equal(res.status, 200);
+  const req = queueRequest(phone.store, 'ig_reply', { thread_id: th.id, text: 'Woken up' });
+  await phone.client.syncOnce();
+  const until = Date.now() + 2000;
+  while (Date.now() < until && mock.state.dm.sent.length === 0) await new Promise((r) => setTimeout(r, 50));
+  await phone.client.syncOnce();
+  assert.equal(phone.store.get('service_requests', req.id).status, 'sent');
+  assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Woken up']);
+});
