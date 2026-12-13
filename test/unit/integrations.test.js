@@ -621,3 +621,25 @@ test('DocuSeal: a send it took whose answer can\'t be read is flagged as after t
     (e) => e.afterSend === true,
   );
 });
+
+test('e-signing: a gateway error on the sending call may have been sent, an error before it was not', async () => {
+  const { docuseal } = await import('../../src/core/integrations/docuseal.js');
+  const signers = [{ role: 'Client', name: 'Nathan', email: 'n@example.com', sendEmail: true, signature: { page: 0, x: 1, y: 1, w: 1, h: 1 }, date: { page: 0, x: 1, y: 1, w: 1, h: 1 } }];
+  const args = { title: 'T', fileName: 'c.pdf', bytes: new Uint8Array([37, 80, 68, 70]), signers, sendEmail: true, contractId: 'c1' };
+  const ctxFor = (provider, answer) => ({
+    store: { getSetting: () => null, get: () => null },
+    host: { secretGet: async () => 'key', http: async (req) => answer(req) },
+    pinned: { esign: { provider, baseUrl: 'https://sign.test' } },
+  });
+  const gateway = (status) => ({ status, ok: false, text: '<html>Bad gateway</html>', json: () => null });
+  for (const status of [502, 503, 504, 522]) {
+    await assert.rejects(docuseal.create(ctxFor('docuseal', () => gateway(status)), args), (e) => e.afterSend === true, `DocuSeal ${status}`);
+    const sendFails = (req) => (/distribute/.test(req.url) ? gateway(status) : { status: 200, ok: true, text: '', json: () => ({ id: 'env1' }) });
+    await assert.rejects(documenso.create(ctxFor('documenso', sendFails), args), (e) => e.afterSend === true, `Documenso ${status}`);
+  }
+  // the service said no: not sent
+  const refused = () => ({ status: 422, ok: false, text: '{"error":"bad"}', json: () => ({ error: 'bad' }) });
+  await assert.rejects(docuseal.create(ctxFor('docuseal', refused), args), (e) => !e.afterSend);
+  // a gateway error while making the draft, before the sending call: not sent
+  await assert.rejects(documenso.create(ctxFor('documenso', () => gateway(502)), args), (e) => !e.afterSend);
+});

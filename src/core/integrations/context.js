@@ -48,3 +48,7 @@ export const setIntegration = (store, key, patch) =>
 // An error after the service took the request: it went out, whatever failed afterwards, so the
 // server's worker reports it as "may have been sent", never "not sent".
 export const afterSend = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { afterSend: true });
+// A gateway in front of the service (502-504, Cloudflare 520-524) answered for it: the service may
+// well have taken the request, so on a sending call that is "may have been sent" too.
+export const gatewayError = (e) => !!e && [502, 503, 504, 520, 521, 522, 523, 524].includes(e.status);
+export const sendingCall = (p) => p.catch((e) => { throw gatewayError(e) ? afterSend(e) : e; });

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { Session } from '../../src/core/session.js';
 import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
 import {
@@ -16,9 +17,10 @@ import { addDays, today } from '../../src/core/util.js';
 const KEY = 'test-tracker-key';
 let server, base;
 const pages = new Map();
-const files = new Map(); // '<code>/<name>' -> { bytes, type, name }
+const files = new Map(); // '<code>/<name>' -> { bytes, type, name, sha256 }
 const calls = [];
 let oldService = false; // true: a tracker API from before files (file routes answer 404)
+const refuse = new Set(); // '<code>/<name>' the service answers 413 for (over 20 MB)
 test.before(async () => {
   server = http.createServer(async (req, res) => {
     const chunks = [];
@@ -28,10 +30,17 @@ test.before(async () => {
     calls.push(`${req.method} ${req.url}`);
     const send = (status, j) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(j)); };
     if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, { error: 'missing or wrong key' });
+    const l = req.url.match(/^\/track\/([a-z0-9]+)\/files$/);
+    if (l && !oldService && req.method === 'GET') {
+      const out = {};
+      for (const [k, v] of files) if (k.startsWith(`${l[1]}/`)) out[k.slice(l[1].length + 1)] = v.sha256;
+      return send(200, { code: l[1], files: out });
+    }
     const f = req.url.match(/^\/track\/([a-z0-9]+)\/files\/([a-z_]+)$/);
     if (f && !oldService) {
       const key = `${f[1]}/${f[2]}`;
-      if (req.method === 'PUT') { files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'] }); return send(200, { code: f[1], name: f[2], size: raw.length }); }
+      if (req.method === 'PUT' && refuse.has(key)) return send(413, { error: 'the file is over 20 MB' });
+      if (req.method === 'PUT') { files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'], sha256: crypto.createHash('sha256').update(raw).digest('hex') }); return send(200, { code: f[1], name: f[2], size: raw.length }); }
       if (req.method === 'DELETE') return send(200, { deleted: files.delete(key) });
       return send(405, { error: 'method not allowed' });
     }
@@ -166,7 +175,7 @@ const putCalls = (code) => calls.filter((c) => c.startsWith(`PUT /track/${code}/
 
 // A booked job with a received retainer and balance (receipts made) and a signed contract (copy kept).
 async function withPaperwork() {
-  pages.clear(); files.clear(); oldService = false;
+  pages.clear(); files.clear(); refuse.clear(); oldService = false;
   const s = await setup();
   const { ctx, st, job } = s;
   st.patch('jobs', job.id, { stage: 'booked' });
@@ -266,4 +275,41 @@ test('tracker: an old service still updates pages', async () => {
   await syncTracker(ctx);
   assert.equal(Object.keys(pages.get(code).docs).length, 3, 'once updated, the files go up');
   assert.equal((await trackerStatus(ctx)).lastError, null);
+});
+
+test('tracker: the service, not the synced record, says what is up', async () => {
+  const { ctx, code } = await withPaperwork();
+  await syncTracker(ctx);
+  // another computer took it down (or it was lost): this computer's record still says it is up
+  files.delete(`${code}/deposit_receipt`);
+  const r = await syncTracker(ctx);
+  assert.equal(r.uploaded, 1, 'sent again');
+  assert.equal(files.has(`${code}/deposit_receipt`), true);
+  assert.match(pages.get(code).docs.deposit, /deposit_receipt\?v=/);
+});
+
+test('tracker: one file that can\'t go up doesn\'t stop the pages', async () => {
+  const { ctx, st, client, code } = await withPaperwork();
+  const other = st.save('jobs', { client_id: client.id, type: 'engagement', stage: 'quoted', shoot_date: addDays(today(), 30) });
+  const code2 = startTracker(st, other.id);
+  refuse.add(`${code}/deposit_receipt`);
+  const r = await syncTracker(ctx);
+  assert.equal(r.saved, 2, 'both pages saved');
+  assert.equal(pages.get(code2).step, 'quote');
+  assert.deepEqual(Object.keys(pages.get(code).docs).sort(), ['contract', 'final_payment'], 'never links to what isn\'t up');
+  assert.match((await trackerStatus(ctx)).lastError, /Sam Rivera.*deposit receipt.*over 20 MB/);
+  refuse.clear();
+  await syncTracker(ctx);
+  assert.ok(pages.get(code).docs.deposit, 'goes up once it can');
+  assert.equal((await trackerStatus(ctx)).lastError, null);
+});
+
+test('tracker: a sync asked for while one runs waits for it', async () => {
+  const { ctx, st, job, code } = await withPaperwork();
+  const first = syncTracker(ctx);
+  stopTracker(st, job.id); // taken down while the first sync is still uploading
+  const second = syncTracker(ctx);
+  await Promise.all([first, second]);
+  assert.equal(pages.has(code), false, 'the page came down');
+  assert.equal([...files.keys()].some((k) => k.startsWith(`${code}/`)), false, 'with its files');
 });

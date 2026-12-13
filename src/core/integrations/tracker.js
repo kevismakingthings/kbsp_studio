@@ -232,79 +232,108 @@ async function upload(ctx, code, name, rel, bytes) {
   return true;
 }
 
-// Uploads a page's new or changed files; returns its docs and how many went up. uploaded: the
-// hashes on the service (name -> hash), updated in place. null: the service is from before files.
-async function pageFiles(ctx, job, code, uploaded) {
+const DOC_LABEL = { deposit_receipt: 'deposit receipt', final_receipt: 'final receipt', signed_contract: 'signed contract' };
+
+// What is up for a page, as the service says: name -> sha256. The service is the record, not this
+// computer's settings (they sync between computers, and a file can go from the service by other
+// ways). null: the service is from before files.
+async function listFiles(ctx, code) {
+  try {
+    const r = await call(ctx, 'GET', `/track/${code}/files`);
+    return { ...((r && r.files) || {}) };
+  } catch (e) {
+    if (e.status === 404 || e.status === 405) return null;
+    throw e;
+  }
+}
+
+// Uploads a page's new or changed files. Returns its docs, how many went up, and the files up that
+// it no longer wants; null: the service is from before files. A file that can't go up is noted in
+// problems and left off the page (or its copy already up stays linked); the other pages go on.
+async function pageFiles(ctx, job, code, problems) {
+  const up = await listFiles(ctx, code);
+  if (!up) return null;
+  const wanted = trackerFiles(ctx.store, job);
   let count = 0;
   const docs = {};
-  for (const [name, rel] of Object.entries(trackerFiles(ctx.store, job))) {
+  for (const [name, rel] of Object.entries(wanted)) {
     let bytes = null;
     try { bytes = await ctx.host.read(rel); } catch { bytes = null; }
     if (bytes) {
       const hash = await sha256Hex(bytes);
-      if (uploaded[name] !== hash) {
-        if (!(await upload(ctx, code, name, rel, bytes))) return null;
-        uploaded[name] = hash;
-        count++;
+      if (up[name] !== hash) {
+        try {
+          if (!(await upload(ctx, code, name, rel, bytes))) return null;
+          up[name] = hash;
+          count++;
+        } catch (e) {
+          if (e.reconnect) throw e;
+          const who = (trackerFor(ctx.store, job) || {}).name || 'A client';
+          problems.push(`${who}: the ${DOC_LABEL[name]} didn't go up (${e.message || e}).`);
+        }
       }
     }
     // not on this computer: whatever is up already stays, and stays linked
-    if (uploaded[name]) docs[TRACKER_FILES[name]] = `${trackerApi(ctx)}/track/${code}/files/${name}?v=${uploaded[name].slice(0, 8)}`;
+    if (up[name]) docs[TRACKER_FILES[name]] = `${trackerApi(ctx)}/track/${code}/files/${name}?v=${up[name].slice(0, 8)}`;
   }
-  return { docs, count };
+  return { docs, count, unwanted: Object.keys(up).filter((n) => !wanted[n]) };
 }
 
 // ---------- keep the pages up to date ----------
-// sent: { code: hash of what was last saved }, so only changes go out. files: { code: { name: hash
-// of the file on the service } }. In a sync: new or changed files go up, then the pages are saved,
-// then files no longer wanted come down, so a page never links to a file that isn't there.
-export async function syncTracker(ctx) {
+// sent: { code: hash of what was last saved }, so only changes go out. Page by page: new or changed
+// files go up, then the page is saved, then files no longer wanted come down, so a page never links
+// to a file that isn't there. One sync at a time: one asked for while another runs waits for it,
+// and runs once after it (with what has changed meanwhile, such as a page taken down).
+let running = null, again = null;
+export function syncTracker(ctx) {
+  if (!running) {
+    running = runSync(ctx).finally(() => { running = null; });
+    return running;
+  }
+  if (!again) again = running.catch(() => {}).then(() => { again = null; return syncTracker(ctx); });
+  return again;
+}
+
+async function runSync(ctx) {
   const { store } = ctx;
   const cfg = getIntegration(store, NAME);
   const sent = { ...(cfg.sent || {}) };
-  const files = Object.fromEntries(Object.entries(cfg.files || {}).map(([c, f]) => [c, { ...f }]));
   let saved = 0, removed = 0, uploaded = 0, deleted = 0;
   let oldService = false;
-  const done = () => setIntegration(store, NAME, { sent: { ...sent }, files, lastSync: nowIso(), lastError: oldService ? OLD_SERVICE : null });
+  const problems = [];
+  const done = () => setIntegration(store, NAME, {
+    sent: { ...sent }, files: undefined, lastSync: nowIso(),
+    lastError: oldService ? OLD_SERVICE : problems.join(' ') || null,
+  });
   try {
-    const live = new Map();
+    const live = new Set();
     for (const job of store.list('jobs')) {
       if (!trackerFor(store, job)) continue;
       const code = job.tracker_code;
-      let docs = {};
+      live.add(code);
+      let f = null;
       if (!oldService) {
-        const up = files[code] || (files[code] = {});
-        const r = await pageFiles(ctx, job, code, up);
-        if (r) { docs = r.docs; uploaded += r.count; } else oldService = true;
+        f = await pageFiles(ctx, job, code, problems);
+        if (f) uploaded += f.count; else oldService = true;
       }
-      live.set(code, { job, t: trackerFor(store, job, oldService ? {} : docs) });
-    }
-    for (const [code, { t }] of live) {
+      const t = trackerFor(store, job, f ? f.docs : {});
       const hash = stableHash(t);
-      if (sent[code] === hash) continue;
-      await call(ctx, 'PUT', `/track/${code}`, t);
-      sent[code] = hash;
-      saved++;
-    }
-    if (!oldService) {
-      for (const [code, { job }] of live) {
-        const wanted = trackerFiles(store, job);
-        for (const name of Object.keys(files[code] || {})) {
-          if (wanted[name]) continue;
-          await call(ctx, 'DELETE', `/track/${code}/files/${name}`);
-          delete files[code][name];
-          deleted++;
-        }
+      if (sent[code] !== hash) {
+        await call(ctx, 'PUT', `/track/${code}`, t);
+        sent[code] = hash;
+        saved++;
+      }
+      for (const name of f ? f.unwanted : []) {
+        await call(ctx, 'DELETE', `/track/${code}/files/${name}`);
+        deleted++;
       }
     }
     for (const code of Object.keys(sent)) {
       if (live.has(code)) continue;
       await call(ctx, 'DELETE', `/track/${code}`); // its files go with it
       delete sent[code];
-      delete files[code];
       removed++;
     }
-    for (const code of Object.keys(files)) if (!live.has(code) && !sent[code]) delete files[code];
   } finally {
     done();
   }

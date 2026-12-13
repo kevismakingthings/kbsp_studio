@@ -87,10 +87,16 @@ export async function startMockApis() {
         const t = state.tracker;
         t.calls.push(`${req.method} ${p}`);
         if (bearer(req) !== t.key) return send(res, 401, { error: 'missing or wrong key' });
+        const l = p.match(/^\/tracker\/track\/([a-z0-9]+)\/files$/);
+        if (l && req.method === 'GET') {
+          const out = {};
+          for (const [k, v] of t.files) if (k.startsWith(`${l[1]}/`)) out[k.slice(l[1].length + 1)] = v.sha256;
+          return send(res, 200, { code: l[1], files: out });
+        }
         const f = p.match(/^\/tracker\/track\/([a-z0-9]+)\/files\/([a-z_]+)$/);
         if (f) {
           const key = `${f[1]}/${f[2]}`;
-          if (req.method === 'PUT') { t.files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'] }); return send(res, 200, { code: f[1], name: f[2], size: raw.length }); }
+          if (req.method === 'PUT') { t.files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'], sha256: crypto.createHash('sha256').update(raw).digest('hex') }); return send(res, 200, { code: f[1], name: f[2], size: raw.length }); }
           if (req.method === 'DELETE') return send(res, 200, { deleted: t.files.delete(key) });
           return send(res, 405, { error: 'method not allowed' });
         }

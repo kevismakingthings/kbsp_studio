@@ -7,7 +7,7 @@
 //   GET  /envelope/item/{itemId}/download?version=signed   the signed PDF
 //   GET  /envelope/{id}/audit-log/download                 the audit log PDF
 // The API token goes in the Authorization header as is (no "Bearer"). The shared flow is in esign.js.
-import { IntegrationError, afterSend, apiError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, apiError, sendingCall, getIntegration, setIntegration } from './context.js';
 import { KBContract } from '../../contract/contract-layout.js';
 
 const KEY = 'documenso_api_token';
@@ -109,7 +109,7 @@ export const documenso = {
       ],
     });
     if (!created || !created.id) throw new IntegrationError('Documenso did not return the new document.');
-    const sent = await call(ctx, 'POST', '/envelope/distribute', { json: { envelopeId: created.id, meta: { distributionMethod: meta.distributionMethod } } });
+    const sent = await sendingCall(call(ctx, 'POST', '/envelope/distribute', { json: { envelopeId: created.id, meta: { distributionMethod: meta.distributionMethod } } }));
     // it went out: an answer that can't be read is never "not sent"
     try {
       const recips = sent.recipients || [];
