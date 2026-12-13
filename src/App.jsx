@@ -23,13 +23,15 @@ import { syncAll } from './core/automation.js';
 import { sendDueReminders } from './core/reminders.js';
 import { googleStatus, syncGoogle } from './core/integrations/google.js';
 import { instagramStatus, syncInstagram } from './core/integrations/instagram.js';
-import { messagesStatus, syncInstagramMessages, unreadCount } from './core/integrations/igmessages.js';
+import { messagesStatus, syncInstagramMessages, notifyNewMessages, unreadCount } from './core/integrations/igmessages.js';
 import { reviewsStatus, syncReviews } from './core/integrations/places.js';
 import { checkAllPending } from './core/integrations/esign.js';
 import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
 import { trackerStatus, syncTracker } from './core/integrations/tracker.js';
 import { getIntegration } from './core/integrations/context.js';
 import { SyncClient } from './core/sync/client.js';
+import { fetchSentCopies } from './core/sync/files.js';
+import { serverChecksDms } from './core/services.js';
 import { useSyncStatus, syncLabel } from './views/SyncSettings.jsx';
 import { useStore } from './context.js';
 import { fmtAgo } from './core/util.js';
@@ -89,13 +91,35 @@ function Shell({ host, session }) {
   useEffect(() => { updater.start(); return () => updater.stop(); }, [updater]);
   // KBSP Sync (Settings → Sync): only when connected and this window is the one saving
   const sync = useMemo(() => new SyncClient(ctx), [ctx]);
+  // Saves the exact copies of contracts the sync server sent; never two runs at once.
+  const fetching = useRef(null);
+  const fetchAgain = useRef(false);
+  const fetchCopies = useCallback(() => {
+    if (store.readOnly || !SyncClient.configured(ctx) || sync.status.state === 'disconnected') return Promise.resolve();
+    // a call during a run (a flag may have just arrived) asks for one more run, and waits for it
+    if (fetching.current) { fetchAgain.current = true; return fetching.current; }
+    fetching.current = (async () => {
+      do {
+        fetchAgain.current = false;
+        await fetchSentCopies(ctx, sync).catch((e) => console.warn('sent copies', e));
+      } while (fetchAgain.current);
+    })().finally(() => { fetching.current = null; });
+    return fetching.current;
+  }, [ctx, store, sync]);
   useEffect(() => {
     if (!store.readOnly) sync.start();
     const onFocus = () => { if (!store.readOnly) sync.syncOnce(); };
     window.addEventListener('focus', onFocus);
     window.__kbsp = { ...(window.__kbsp || {}), sync };
-    return () => { sync.stop(); window.removeEventListener('focus', onFocus); };
-  }, [sync, store]);
+    // a sync that brought changes in may have flagged a contract the server sent: fetch its copy now;
+    // and new messages the server found are notified here (only while it checks DMs for us)
+    const offSynced = sync.on('synced', ({ pulled }) => {
+      if (!pulled) return;
+      fetchCopies();
+      if (!store.readOnly) notifyNewMessages(ctx, { notify: serverChecksDms(store, Date.parse(store.stamp())) }).catch((e) => console.warn('igmessages', e));
+    });
+    return () => { if (typeof offSynced === 'function') offSynced(); sync.stop(); window.removeEventListener('focus', onFocus); };
+  }, [ctx, sync, store, fetchCopies]);
   useEffect(() => { window.__kbsp = { ...(window.__kbsp || {}), updater }; }, [updater]);
 
   const navigate = useCallback((page, id, extra) => {
@@ -123,14 +147,22 @@ function Shell({ host, session }) {
     };
     await step('google', googleStatus, syncGoogle, 10 * 60 * 1000);
     await step('instagram', instagramStatus, syncInstagram, 6 * 3600 * 1000);
-    await step('igmessages', messagesStatus, syncInstagramMessages, 90 * 1000);
+    // the sync server checks DMs while its Instagram switch is on: stand down (by the server's clock)
+    // (its own check notified already: the mark for messages the server finds moves past them)
+    const checkDms = async (c) => { const r = await syncInstagramMessages(c); await notifyNewMessages(c, { notify: false }); return r; };
+    if (!serverChecksDms(store, Date.parse(store.stamp()))) await step('igmessages', messagesStatus, checkDms, 90 * 1000);
+    else if (force && only === 'igmessages') await sync.syncOnce(); // "Check now": bring in what the server found
     await step('places', reviewsStatus, syncReviews, 24 * 3600 * 1000);
     await step('homeassistant', haStatus, syncHomeAssistant, 2 * 60 * 1000);
     // only changes are sent, so checking often is cheap (and the shoot-day step depends on the date)
     await step('tracker', trackerStatus, syncTracker, 10 * 60 * 1000);
-    if (!only || only === 'esign') await checkAllPending(ctx).catch((e) => console.warn('esign', e));
+    if (!only || only === 'esign') {
+      // contracts sent from the phone: save the exact sent copy first, so the signed copy is named after it
+      await fetchCopies();
+      await checkAllPending(ctx).catch((e) => console.warn('esign', e));
+    }
     return results;
-  }, [ctx, store, toast]);
+  }, [ctx, store, sync, toast, fetchCopies]);
 
   useEffect(() => {
     syncAll(store);

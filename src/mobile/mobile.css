@@ -117,3 +117,13 @@ body.mobile .toasts { bottom: calc(80px + env(safe-area-inset-bottom)); left: 16
 body.mobile .toast { max-width: 100%; text-align: center; }
 body.mobile label.field { min-width: 0; }
 body.mobile label.field input, body.mobile label.field select, body.mobile label.field textarea { width: 100%; box-sizing: border-box; min-width: 0; }
+.m-msg.pending { opacity: 0.85; }
+.m-msg.pending .btn { margin-top: 6px; }
+
+/* Contract check */
+.m-contract-check .m-li { display: grid; grid-template-columns: 1fr 90px; gap: 8px; }
+.m-contract-check .m-total { display: flex; justify-content: space-between; padding: 4px 2px; }
+.m-contract-check .m-readonly { padding: 8px 0; color: var(--muted); }
+.m-radio { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.m-radio input { width: 22px; height: 22px; margin: 0; }
+.m-contract-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }

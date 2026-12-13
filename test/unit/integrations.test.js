@@ -15,9 +15,11 @@ import { KBContract } from '../../src/contract/contract-layout.js';
 import { forecast, geocode } from '../../src/core/integrations/weather.js';
 import { sunSummary } from '../../src/core/sun.js';
 import { syncJob, needsYou } from '../../src/core/automation.js';
-import { syncInstagramMessages, sendInstagramMessage, unreadCount, isUnread, markRead, replyWindow, linkClient, messagesStatus, isoTime } from '../../src/core/integrations/igmessages.js';
+import { syncInstagramMessages, notifyNewMessages, sendInstagramMessage, unreadCount, isUnread, markRead, replyWindow, linkClient, messagesStatus, isoTime } from '../../src/core/integrations/igmessages.js';
 import { createContract } from '../../src/core/contracts.js';
 import { addDays, today } from '../../src/core/util.js';
+import { serviceSecrets, localFingerprint, serverKeyStale } from '../../src/core/serverkeys.js';
+import { fingerprint } from '../../src/core/services.js';
 
 let mock;
 test.before(async () => { mock = await startMockApis(); });
@@ -433,4 +435,172 @@ test('weather, place search and sun times', async () => {
   assert.equal(f.atHour.temp, 64);
   const sun = sunSummary('2026-12-08', 33.695, -118.045);
   assert.match(sun.sunsetText, /^4:4\d PM$/);
+});
+
+test('pinned address wins over synced settings', async () => {
+  const { ctx, job } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: 'http://127.0.0.1:9' });
+  await assert.rejects(sendForSignature(ctx, c.id, { email: 'nathan@example.com' }), /can't reach/);
+  const pinned = { ...ctx, pinned: { esign: { provider: 'documenso', baseUrl: mock.documensoBase } } };
+  const sent = await sendForSignature(pinned, c.id, { email: 'nathan@example.com' });
+  assert.equal(sent.provider, 'documenso');
+  assert.match(sent.id, /^envelope_/);
+});
+
+test('DocuSeal: pinned address wins over synced settings', async () => {
+  const { ctx, job } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  setEsignProvider(ctx.store, 'docuseal');
+  await docuseal.saveConfig(ctx, { apiKey: 'DSKEY', baseUrl: 'http://127.0.0.1:9' });
+  mock.state.docuseal.lastBody = null;
+  await assert.rejects(sendForSignature(ctx, c.id, { email: 'nathan@example.com' }));
+  assert.equal(mock.state.docuseal.lastBody, null);
+  // the synced settings even name the other service: the pinned one is used
+  setEsignProvider(ctx.store, 'documenso');
+  const pinned = { ...ctx, pinned: { esign: { provider: 'docuseal', baseUrl: mock.docusealBase } } };
+  const sent = await sendForSignature(pinned, c.id, { email: 'nathan@example.com' });
+  assert.equal(sent.provider, 'docuseal');
+  assert.ok(mock.state.docuseal.lastBody, 'DocuSeal got it at the pinned address');
+  assert.equal(ctx.store.get('contracts', c.id).esign_provider, 'docuseal');
+});
+
+test('keepSentCopy receives the exact bytes and nothing is written to the data folder', async () => {
+  const { ctx, job, dir } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  const kept = [];
+  const before = fs.readdirSync(dir).length;
+  await sendForSignature({ ...ctx, keepSentCopy: async (id, name, bytes) => { kept.push({ id, name, bytes }); return true; } }, c.id, { email: 'nathan@example.com' });
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].id, c.id);
+  assert.equal(kept[0].name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  assert.deepEqual(Buffer.from(kept[0].bytes), Buffer.from(mock.state.documenso.lastFile.bytes));
+  assert.equal(fs.readdirSync(dir).length, before);
+  const after = ctx.store.get('contracts', c.id);
+  assert.equal(after.pdf_path, null);
+  assert.equal(after.sent_copy_on_server, 1);
+  assert.equal(after.esign_status, 'sent');
+});
+
+test('serviceSecrets refuses when not connected', async () => {
+  const { ctx } = await setup();
+  await assert.rejects(serviceSecrets(ctx, 'instagram'), /Connect Instagram replies on this computer first\./);
+  await assert.rejects(serviceSecrets(ctx, 'esign'), /Connect E-signing on this computer first\./);
+  assert.equal(await localFingerprint(ctx, 'instagram'), null);
+  assert.equal(await localFingerprint(ctx, 'esign'), null);
+});
+
+test('serviceSecrets for esign names the provider and address', async () => {
+  const { ctx } = await setup();
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  const s = await serviceSecrets(ctx, 'esign');
+  // the time zone goes along (it isn't a secret): the server's dates follow this computer's
+  assert.deepEqual(s, { secrets: { documenso_api_token: 'api_KEY' }, settings: { provider: 'documenso', baseUrl: mock.documensoBase, timeZone: 'America/Los_Angeles' } });
+  assert.equal(await localFingerprint(ctx, 'esign'), await fingerprint({ documenso_api_token: 'api_KEY' }));
+  await ctx.host.secretSet('instagram_token', JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }));
+  const ig = await serviceSecrets(ctx, 'instagram');
+  assert.deepEqual(ig, { secrets: { instagram_token: JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }) }, settings: { timeZone: 'America/Los_Angeles' } });
+});
+
+test('serverKeyStale: only when the server has a different key, and not for IG tokens', async () => {
+  const { ctx } = await setup();
+  const { store, host } = ctx;
+  const publish = async (svc) => store.setSetting('server.services', svc);
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false, 'the server publishes nothing');
+  await publish({ esign: { on: true, fingerprint: await localFingerprint(ctx, 'esign') } });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  await documenso.saveConfig(ctx, { apiKey: 'api_NEW', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true);
+  await publish({ esign: { on: false } });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false, 'no fingerprint published');
+  // Instagram: a Facebook-login token handed over, then a different one here
+  await host.secretSet('instagram_token', { kind: 'unified', access_token: 'EAAold', ig_id: '1784' });
+  await publish({ instagram: { on: true, fingerprint: await localFingerprint(ctx, 'instagram') } });
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
+  await host.secretSet('instagram_token', { kind: 'unified', access_token: 'EAAnew', ig_id: '1784' });
+  assert.equal(await serverKeyStale(ctx, 'instagram'), true);
+  // IG tokens are refreshed on each side on their own: never called stale
+  await host.secretSet('instagram_token', { kind: 'instagram', access_token: 'IGnew' });
+  assert.notEqual(await localFingerprint(ctx, 'instagram'), null);
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
+  // not connected here: nothing to compare
+  await host.secretDelete('instagram_token');
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
+});
+
+test('notifyNewMessages: messages the server brought in notify once, after a first run that only sets the mark', async () => {
+  const { ctx, host } = await setup();
+  const { store } = ctx;
+  const notes = () => host.commands.notifications.map((n) => `${n.title}|${n.body}`);
+  const at = (min) => new Date(Date.parse('2026-12-13T18:00:00Z') + min * 60000).toISOString();
+  const th = store.save('ig_threads', { external_id: 'c1', igsid: '1', username: 'maya.r' });
+  const other = store.save('ig_threads', { external_id: 'c2', igsid: '2', username: 'sam.photo' });
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm1', from_me: 0, text: 'Old news', attachments: [], sent_at: at(0) });
+  store.clock = () => Date.parse(at(1));
+  // first run: the mark is set, nothing old is shown
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  assert.deepEqual(notes(), []);
+  // a new message from them notifies, once
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm2', from_me: 0, text: 'Are you free Saturday?', attachments: [], sent_at: at(5) });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 1 });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  assert.deepEqual(notes(), ['Instagram: @maya.r|Are you free Saturday?']);
+  // older than the mark (history brought in late) and my own replies: nothing
+  store.save('ig_messages', { thread_id: other.id, external_id: 'm3', from_me: 0, text: 'From long ago', attachments: [], sent_at: at(-60) });
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm4', from_me: 1, text: 'Yes!', attachments: [], sent_at: at(6) });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  // already read here (the thread was opened): nothing
+  store.save('ig_messages', { thread_id: other.id, external_id: 'm5', from_me: 0, text: 'Seen it', attachments: [], sent_at: at(7) });
+  store.patch('ig_threads', other.id, { read_at: at(8) });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  // notify: false only moves the mark (the computer checked itself and already notified)
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm6', from_me: 0, text: 'Checked here', attachments: [], sent_at: at(9) });
+  assert.deepEqual(await notifyNewMessages(ctx, { notify: false }), { notified: 0 });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  assert.deepEqual(notes(), ['Instagram: @maya.r|Are you free Saturday?']);
+  // several threads at once: the latest per thread, three at most
+  store.patch('ig_threads', other.id, { read_at: null });
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm7', from_me: 0, text: 'One', attachments: [], sent_at: at(10) });
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm8', from_me: 0, text: 'Two', attachments: [], sent_at: at(11) });
+  store.save('ig_messages', { thread_id: other.id, external_id: 'm9', from_me: 0, text: 'Hi there', attachments: [], sent_at: at(12) });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 2 });
+  assert.deepEqual(notes().slice(1), ['Instagram: @maya.r|Two', 'Instagram: @sam.photo|Hi there']);
+});
+
+test('notifyNewMessages: the first run on a computer with no messages yet shows none of the history that arrives', async () => {
+  const { ctx, host } = await setup();
+  const { store } = ctx;
+  store.clock = () => Date.parse('2026-12-13T18:00:00Z');
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  const th = store.save('ig_threads', { external_id: 'c1', igsid: '1', username: 'maya.r' });
+  store.save('ig_messages', { thread_id: th.id, external_id: 'm1', from_me: 0, text: 'Last week', attachments: [], sent_at: '2026-12-06T18:00:00.000Z' });
+  assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
+  assert.equal(host.commands.notifications.length, 0);
+});
+
+test('serverKeyStale: e-signing on another service or address than this computer is stale too', async () => {
+  const { ctx } = await setup();
+  const { store } = ctx;
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  const fp = await localFingerprint(ctx, 'esign');
+  const publish = (svc) => store.setSetting('server.services', { esign: { on: true, fingerprint: fp, ...svc } });
+  publish({ provider: 'documenso', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  publish({ provider: 'documenso', baseUrl: 'https://old-sign.example.com' });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true, 'the address changed here');
+  publish({ provider: 'docuseal', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true, 'another service');
+  // the same key and address: not stale
+  await documenso.saveConfig(ctx, { baseUrl: 'https://old-sign.example.com/' });
+  publish({ provider: 'documenso', baseUrl: 'https://old-sign.example.com' });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  // not connected here: nothing to compare
+  await documenso.disconnect(ctx);
+  publish({ provider: 'documenso', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
 });

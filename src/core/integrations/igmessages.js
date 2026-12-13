@@ -15,9 +15,10 @@
 //   so the history in the app grows over time.
 // - Message requests that have been quiet for 30 days aren't returned.
 // - Reading messages here doesn't mark them read in Instagram; replying does.
-import { IntegrationError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, getIntegration, setIntegration } from './context.js';
 import { get, post, failure, refreshToken, instagramStatus } from './instagram.js';
 import { logActivity } from '../automation.js';
+import { localState, setLocalState } from '../sync/local.js';
 import { nowIso } from '../util.js';
 
 export const REPLY_WINDOW_MS = 24 * 3600 * 1000;
@@ -154,7 +155,7 @@ async function fetchMessages(ctx, t, conversationId) {
 
 // Bring conversations up to date. Returns { threads, newMessages, notified }.
 export async function syncInstagramMessages(ctx, { notify = true, pages = 1 } = {}) {
-  const { store, host } = ctx;
+  const { store } = ctx;
   const t = await refreshToken(ctx);
   const me = myIdentity(ctx, t);
   const prev = getIntegration(store, KEY);
@@ -222,20 +223,47 @@ export async function syncInstagramMessages(ctx, { notify = true, pages = 1 } = 
     });
   }
 
-  let notified = 0;
-  if (notify && fresh.length && host.notify) {
-    const byThread = new Map();
-    for (const f of fresh) byThread.set(f.thread.id, f);
-    for (const { thread, msg } of [...byThread.values()].slice(0, 3)) {
-      const th = store.get('ig_threads', thread.id);
-      if (th.read_at && th.read_at >= msg.sent_at) continue;
-      const who = threadName(store, th);
-      await Promise.resolve(host.notify(`Instagram: ${who}`, previewText(msg.text, msg.attachments) || 'New message')).catch(() => {});
-      notified++;
-    }
-  }
+  const notified = notify ? await showNotifications(ctx, fresh) : 0;
   setIntegration(store, KEY, { lastSync: nowIso(), lastError: null });
   return { threads: convs.length, newMessages, notified };
+}
+
+// A desktop notification for the latest new message of each thread (three threads at most),
+// unless the thread was read since. fresh: [{ thread, msg }], oldest first.
+async function showNotifications({ store, host }, fresh) {
+  if (!fresh.length || !host.notify) return 0;
+  let notified = 0;
+  const byThread = new Map();
+  for (const f of fresh) byThread.set(f.thread.id, f);
+  for (const { thread, msg } of [...byThread.values()].slice(0, 3)) {
+    const th = store.get('ig_threads', thread.id);
+    if (!th || (th.read_at && th.read_at >= msg.sent_at)) continue;
+    const who = threadName(store, th);
+    await Promise.resolve(host.notify(`Instagram: ${who}`, previewText(msg.text, msg.attachments) || 'New message')).catch(() => {});
+    notified++;
+  }
+  return notified;
+}
+
+// New messages that came in through sync (the sync server checked DMs, not this computer): notify
+// for those from them sent after this device's mark, then move the mark past them. The mark is kept
+// in this device's own sync state. The first run only sets it (to now at the earliest), so history
+// arriving later never notifies; notify: false only moves it (after this computer's own check).
+export async function notifyNewMessages(ctx, { notify = true } = {}) {
+  const { store } = ctx;
+  const mark = localState(store).igNotifiedAt || null;
+  const inbound = store.list('ig_messages', { where: { from_me: 0 }, order: 'sent_at' }).filter((m) => m.sent_at);
+  const latest = inbound.length ? inbound[inbound.length - 1].sent_at : '';
+  if (!mark) {
+    const now = store.stamp();
+    setLocalState(store, { igNotifiedAt: latest > now ? latest : now });
+    return { notified: 0 };
+  }
+  const fresh = inbound.filter((m) => m.sent_at > mark)
+    .map((msg) => ({ thread: store.get('ig_threads', msg.thread_id), msg }))
+    .filter((f) => f.thread);
+  if (latest > mark) setLocalState(store, { igNotifiedAt: latest });
+  return { notified: notify ? await showNotifications(ctx, fresh) : 0 };
 }
 
 export function threadName(store, th) {
@@ -280,16 +308,20 @@ export async function sendInstagramMessage(ctx, threadId, rawText) {
   const t = await refreshToken(ctx);
   const r = await post(ctx, t, '/me/messages', { recipient: { id: th.igsid }, message: { text } });
   if (!r.ok) throw messagingError(r, t);
-  const j = r.json() || {};
-  const at = nowIso();
-  store.batch(() => {
-    store.save('ig_messages', { thread_id: th.id, external_id: j.message_id || null, from_me: 1, text, attachments: [], sent_at: at, claimed: 0 });
-    refreshThread(store, th.id);
-    store.patch('ig_threads', th.id, { read_at: at });
-    if (th.client_id) {
-      const job = store.list('jobs', { where: { client_id: th.client_id }, order: 'created_at desc' }).find((x) => x.stage !== 'lost' && x.stage !== 'closed');
-      logActivity(store, { client_id: th.client_id, job_id: job ? job.id : null, kind: 'dm', body: text.length > 200 ? text.slice(0, 197) + '…' : text });
-    }
-  });
+  // Instagram has it now: an error from here on must not read as "not sent"
+  let j;
+  try {
+    j = r.json() || {};
+    const at = nowIso();
+    store.batch(() => {
+      store.save('ig_messages', { thread_id: th.id, external_id: j.message_id || null, from_me: 1, text, attachments: [], sent_at: at, claimed: 0 });
+      refreshThread(store, th.id);
+      store.patch('ig_threads', th.id, { read_at: at });
+      if (th.client_id) {
+        const job = store.list('jobs', { where: { client_id: th.client_id }, order: 'created_at desc' }).find((x) => x.stage !== 'lost' && x.stage !== 'closed');
+        logActivity(store, { client_id: th.client_id, job_id: job ? job.id : null, kind: 'dm', body: text.length > 200 ? text.slice(0, 197) + '…' : text });
+      }
+    });
+  } catch (e) { throw afterSend(e); }
   return { messageId: j.message_id || null };
 }

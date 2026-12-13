@@ -35,7 +35,9 @@ const personalRoot = path.join(path.dirname(photoShots), 'PERSONAL');
 const bridge = await startBridge({ configDir, mock: true, volumeDirs: [volumesDir] });
 // KBSP Sync, for the desktop's Settings → Sync and the phone app
 const SYNC_PASSWORD = 'e2e sync password';
-const syncServer = createSyncServer({ dbPath: path.join(tmp('kbsp-e2e-sync-'), 'sync.db'), adminPassword: SYNC_PASSWORD });
+// the worker checks DMs every 2 minutes by its clock: the test moves that clock instead of waiting
+let serverSkewMs = 0;
+const syncServer = createSyncServer({ now: () => Date.now() + serverSkewMs, dbPath: path.join(tmp('kbsp-e2e-sync-'), 'sync.db'), adminPassword: SYNC_PASSWORD, worker: { SQL: await loadSql(), endpoints: bridge.mocks.endpoints } });
 const syncUrl = await syncServer.listen(0, '127.0.0.1');
 // The phone: its own settings and data folder, the phone page at Pixel 7 size
 const phoneBridge = await startBridge({ configDir: tmp('kbsp-e2e-phonecfg-'), defaultDataDir: path.join(tmp('kbsp-e2e-phone-'), 'studio') });
@@ -71,6 +73,8 @@ const fieldInput = async (label) => {
 const shootDate = (() => { const d = new Date(); d.setDate(d.getDate() + 5); return d.toISOString().slice(0, 10); })();
 
 let failed = false;
+// The paired phone page, kept open for the steps after 'phone screens'.
+let ctxPhone, phone, phoneDb, noOverflow, tab;
 try {
   await step('setup', async () => {
     await page.goto(bridge.url);
@@ -592,17 +596,17 @@ try {
   });
 
   await step('phone screens', async () => {
-    const ctxPhone = await browser.newContext({ ...devices['Pixel 7'] });
-    const phone = await ctxPhone.newPage();
+    ctxPhone = await browser.newContext({ ...devices['Pixel 7'] });
+    phone = await ctxPhone.newPage();
     phone.on('pageerror', (e) => errors.push('phone: ' + e.message));
     phone.on('console', (m) => { if (m.type() === 'error') errors.push('phone: ' + m.text()); });
-    const phoneDb = (sql) => phone.evaluate((q) => window.__kbsp.session.store.all(q), sql);
-    const noOverflow = async (what) => {
+    phoneDb = (sql) => phone.evaluate((q) => window.__kbsp.session.store.all(q), sql);
+    noOverflow = async (what) => {
       const [sw, w] = await phone.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       assert.ok(sw <= w, `${what}: page is ${sw}px wide on a ${w}px screen`);
       if (SHOTS) await phone.screenshot({ path: path.join(SHOTS, `phone-${what}.png`) });
     };
-    const tab = async (name) => { await phone.locator('.m-tabs button', { hasText: name }).click(); await phone.locator('.m-tabs button.active', { hasText: name }).waitFor(); };
+    tab = async (name) => { await phone.locator('.m-tabs button', { hasText: name }).click(); await phone.locator('.m-tabs button.active', { hasText: name }).waitFor(); };
     try {
       // first run: pair with a code from the desktop
       await phone.goto(phoneBridge.url + '/mobile.html');
@@ -670,9 +674,124 @@ try {
       assert.equal((await db("select count(*) as n from payments where amount = 120 and kind = 'balance' and method = 'Zelle' and received_at is not null"))[0].n, 1);
       assert.equal((await db("select count(*) as n from tasks where title = 'Pick up the ring box'"))[0].n, 1);
       assert.equal((await db("select count(*) as n from clients where name = 'Ana Ruiz' and instagram = 'ana.ruiz'"))[0].n, 1);
-    } finally {
+    } catch (e) {
       await ctxPhone.close();
+      throw e;
     }
+  });
+
+  await step('phone actions through the server', async () => {
+    const mock = await control('mock');
+    const syncBoth = async () => {
+      await syncServer.worker.tick();
+      await phone.evaluate(() => window.__kbsp.sync.syncOnce());
+      await page.evaluate(() => window.__kbsp.sync.syncOnce());
+    };
+    // computer: hand both services over with the server password
+    await nav('Settings');
+    await page.click('.tab:has-text("Sync")');
+    const card = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Server services' }) });
+    for (const [label, ok] of [['Instagram replies', 'Turn on'], ['E-signing', 'Turn on']]) {
+      await card.getByRole('switch', { name: label }).click();
+      await page.locator('.modal input[type=password]').fill(SYNC_PASSWORD);
+      await page.locator(`.modal button:has-text("${ok}")`).click();
+      await toast(`${label}: on`);
+    }
+    for (let i = 0; i < 40 && (await card.locator('.pill', { hasText: 'Running on the server' }).count()) < 2; i++) { await syncBoth(); await page.waitForTimeout(250); }
+    assert.equal(await card.locator('.pill', { hasText: 'Running on the server' }).count(), 2);
+    assert.equal(await card.locator('.banner').count(), 0, 'no stale-key or error banner');
+
+    // a new person messages: it reaches the phone after one worker tick
+    serverSkewMs += 3 * 60000; // the next worker tick is due a DM check
+    await control('ig-dm', { username: 'mia.chen', text: 'Hello! Do you do engagement sessions?' });
+    await syncServer.worker.tick();
+    await phone.evaluate(() => window.__kbsp.sync.syncOnce());
+    await phone.locator('.m-tabs').waitFor();
+    await tab('Messages');
+    const row = phone.locator('.m-row', { hasText: 'mia.chen' });
+    await row.waitFor({ timeout: 15000 });
+    await row.click();
+    await phone.locator('.m-msg.theirs', { hasText: 'engagement sessions' }).waitFor();
+
+    // reply from the phone: Sent, and the mock got it once
+    await phone.getByLabel('Reply', { exact: true }).fill('Yes! When are you thinking?');
+    await phone.getByRole('button', { name: 'Send', exact: true }).click();
+    await phone.locator('.m-msg.mine', { hasText: 'Yes! When are you thinking?' }).waitFor(); // queued: the pending bubble
+    // "Sent" shows on the bubble until the sent message itself arrives and replaces it
+    for (let i = 0; i < 40; i++) {
+      const [r] = await phoneDb("select status from service_requests where kind = 'ig_reply'");
+      if (r && r.status === 'sent') break;
+      assert.ok(i < 39, 'the reply was never sent: ' + JSON.stringify(r));
+      await syncServer.worker.tick();
+      await phone.evaluate(() => window.__kbsp.sync.syncOnce());
+      await phone.waitForTimeout(250);
+    }
+    await phone.locator('.m-msg.mine', { hasText: 'Yes! When are you thinking?' }).waitFor();
+    await syncServer.worker.tick();
+    assert.equal((await control('ig-sent')).filter((m) => m.text === 'Yes! When are you thinking?').length, 1, 'the reply went out exactly once');
+    await noOverflow('thread');
+
+    // a new inquiry made on the phone with an email: create, check, change the price, send by email
+    await phone.getByRole('button', { name: 'Back' }).click();
+    await tab('To-do');
+    await phone.getByRole('button', { name: 'New inquiry' }).click();
+    await phone.getByLabel('Name').fill('Mia Chen');
+    await phone.getByLabel('Phone, email or @instagram').fill('mia.chen@example.com');
+    await phone.getByRole('button', { name: 'Add inquiry' }).click();
+    await phone.locator('.m-job', { hasText: 'Mia Chen' }).waitFor();
+    await phone.getByRole('button', { name: 'Create contract' }).click();
+    await phone.locator('.m-contract-check').waitFor();
+    const price = phone.getByLabel('Price').first();
+    await price.fill('777');
+    await price.blur();
+    await phone.getByLabel('Email', { exact: true }).waitFor();
+    assert.equal(await phone.getByLabel('Email', { exact: true }).inputValue(), 'mia.chen@example.com');
+    await noOverflow('contract-check');
+    await phone.getByRole('button', { name: 'Send for signature' }).click();
+    await phone.locator('.m-job').waitFor();
+    for (let i = 0; i < 40 && !(await phone.getByText('Sent to mia.chen@example.com').count()); i++) {
+      await syncServer.worker.tick();
+      await phone.evaluate(() => window.__kbsp.sync.syncOnce());
+      await phone.waitForTimeout(250);
+    }
+    await phone.getByText('Sent to mia.chen@example.com').waitFor({ timeout: 15000 });
+    await noOverflow('job-sent');
+    const got = Buffer.from(bridge.mocks.state.documenso.lastFile.bytes);
+    assert.equal(bridge.mocks.state.documenso.lastDistribute.meta.distributionMethod, 'EMAIL');
+    assert.deepEqual(bridge.mocks.state.documenso.lastPayload.recipients.map((r) => r.email), ['mia.chen@example.com']);
+
+    // the computer's next sync leaves the sent PDF in that job's folder, byte for byte
+    await syncBoth();
+    await syncServer.worker.tick(); // a send is never repeated, however many ticks follow
+    const miaEnvelopes = [...bridge.mocks.state.documenso.envelopes.values()].filter((e) => e.recipients.some((r) => r.email === 'mia.chen@example.com'));
+    assert.equal(miaEnvelopes.length, 1, 'the contract went out exactly once');
+    assert.equal(bridge.mocks.state.documenso.lastDistribute.envelopeId, miaEnvelopes[0].id);
+    const [miaRow] = await db("select c.esign_id, c.data from contracts c join jobs j on j.id = c.job_id join clients cl on cl.id = j.client_id where cl.name = 'Mia Chen'");
+    assert.equal(miaRow.esign_id, miaEnvelopes[0].id, 'the contract carries the envelope id');
+    const sentData = typeof miaRow.data === 'string' ? JSON.parse(miaRow.data) : miaRow.data;
+    assert.equal(String(sentData.lineItems[0].price), '777', 'the price changed on the phone is what was sent');
+    const sel = "select c.id, c.pdf_path, c.sent_copy_on_server from contracts c join jobs j on j.id = c.job_id join clients cl on cl.id = j.client_id where cl.name = 'Mia Chen'";
+    let [mine] = await db(sel);
+    // one sync round (syncBoth above) brings the flag in; the copy is fetched right after it
+    for (let i = 0; i < 60 && !(mine && mine.pdf_path); i++) { await page.waitForTimeout(250); [mine] = await db(sel); }
+    assert.ok(mine && mine.pdf_path, 'the sent contract is in the job folder: ' + JSON.stringify(mine));
+    assert.equal(mine.sent_copy_on_server, 0);
+    assert.match(mine.pdf_path, /Mia Chen/i);
+    const onDisk = fs.readFileSync(path.join(dataDir, mine.pdf_path));
+    assert.ok(Buffer.compare(onDisk, got) === 0, 'the PDF in the folder equals the bytes the Documenso mock received');
+
+    // Instagram replies off on the computer: removed from the server, the phone says how to turn it on
+    await nav('Settings');
+    await page.click('.tab:has-text("Sync")');
+    await card.getByRole('switch', { name: 'Instagram replies' }).click();
+    await page.locator('.modal input[type=password]').fill(SYNC_PASSWORD);
+    await page.locator('.modal button:has-text("Turn off")').click();
+    await toast('Instagram replies: off');
+    await tab('Messages');
+    await phone.locator('.m-row', { hasText: 'mia.chen' }).click();
+    for (let i = 0; i < 40 && !(await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.', { exact: true }).count()); i++) { await syncBoth(); await phone.waitForTimeout(250); }
+    await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.', { exact: true }).waitFor({ timeout: 15000 });
+    await noOverflow('thread-off');
   });
 
   await step('persists across restart', async () => {
@@ -680,9 +799,9 @@ try {
     await page.reload();
     await page.waitForSelector('.sidebar');
     const [n] = await db('select count(*) as n from jobs');
-    assert.equal(n.n, 3); // Nathan's booking, the inquiry from Instagram, Ana's inquiry from the phone
+    assert.equal(n.n, 4); // Nathan's booking, the inquiry from Instagram, Ana's and Mia's inquiries from the phone
     const [m] = await db('select count(*) as n from ig_messages');
-    assert.equal(m.n, 3);
+    assert.equal(m.n, 5); // plus Mia's message and our reply, from the server
   });
 
   const real = errors.filter((e) => !/favicon|Failed to load resource: the server responded with a status of 404/.test(e));
@@ -693,6 +812,7 @@ try {
 } finally {
   console.log(steps.join('\n'));
   if (errors.length) console.log('console errors:\n  ' + errors.join('\n  '));
+  await ctxPhone?.close().catch(() => {});
   await browser.close();
   await bridge.close();
   await phoneBridge.close();

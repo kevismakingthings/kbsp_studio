@@ -42,13 +42,14 @@ export class SyncClient extends Emitter {
     this.emit('status', this.status);
   }
 
-  async request(method, path, { json, token, url = this.url, retried = false } = {}) {
+  async request(method, path, { json, token, url = this.url, retried = false, binary = false } = {}) {
     const { host, store } = this.ctx;
     const headers = { 'X-Client-Time': store.stamp() };
     const t = token === undefined ? await host.secretGet(TOKEN) : token;
     if (t) headers.Authorization = `Bearer ${t}`;
-    const res = await host.http({ method, url: url.replace(/\/+$/, '') + path, headers, json, timeoutMs: 30000 });
-    const body = res.json() || {};
+    const res = await host.http({ method, url: url.replace(/\/+$/, '') + path, headers, json, binary, timeoutMs: binary ? 120000 : 30000 });
+    if (binary && res.ok) return res;
+    const body = (binary ? parseJson(res.bytes) : res.json()) || {};
     if (res.status === 409 && body.serverTime && !retried) {
       // our clock is off: correct it, and have the caller rebuild what it was sending
       this.learnClock(Date.parse(body.serverTime) - Date.parse(headers['X-Client-Time']) + (store.clockOffsetMs || 0));
@@ -119,6 +120,30 @@ export class SyncClient extends Emitter {
   newPairingCode() { return this.request('POST', '/pairing-codes'); }
   devices() { return this.request('GET', '/devices'); }
   revoke(deviceId) { return this.request('DELETE', `/devices/${encodeURIComponent(deviceId)}`); }
+
+  // Server services: hand this computer's keys for a service to the server's worker, or take them
+  // back. Both need the server password, which is passed through and never kept.
+  setServerService(name, { password, secrets, settings }) {
+    return this.request('PUT', `/services/${encodeURIComponent(name)}`, { json: { password, secrets, settings } });
+  }
+  removeServerService(name, password) {
+    return this.request('DELETE', `/services/${encodeURIComponent(name)}`, { json: { password } });
+  }
+
+  // A file the server keeps for the computers (e.g. a contract the worker sent). null when it has none.
+  async fetchFile(path) {
+    let res;
+    try {
+      res = await this.request('GET', path, { binary: true });
+    } catch (e) {
+      if (e.status === 404) return null;
+      throw e;
+    }
+    const raw = Object.entries(res.headers || {}).find(([k]) => k.toLowerCase() === 'x-file-name');
+    let fileName = null;
+    try { fileName = raw ? decodeURIComponent(raw[1]) : null; } catch { fileName = null; }
+    return { bytes: res.bytes, fileName };
+  }
 
   // One round: send what's waiting, then bring in what's new. Never throws.
   syncOnce() {
@@ -194,6 +219,10 @@ export class SyncClient extends Emitter {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
   }
+}
+
+function parseJson(bytes) {
+  try { return JSON.parse(new TextDecoder().decode(bytes)); } catch { return null; }
 }
 
 function cleanUrl(url) {

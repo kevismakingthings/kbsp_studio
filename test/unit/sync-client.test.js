@@ -6,6 +6,20 @@ import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
 import { createSyncServer } from '../../server/app.js';
 import { SyncClient } from '../../src/core/sync/client.js';
 import { pendingChanges } from '../../src/core/sync/local.js';
+import fs from 'node:fs';
+import { startMockApis } from '../support/mock-apis.js';
+import { fetchSentCopies } from '../../src/core/sync/files.js';
+import { serverServices } from '../../src/core/services.js';
+import { serviceSecrets, localFingerprint } from '../../src/core/serverkeys.js';
+import { connectInstagram } from '../../src/core/integrations/instagram.js';
+import { documenso } from '../../src/core/integrations/documenso.js';
+import { checkAllPending } from '../../src/core/integrations/esign.js';
+import { createContract, contractFileName } from '../../src/core/contracts.js';
+import { getBusiness } from '../../src/core/seed.js';
+import { queueRequest } from '../../src/core/requests.js';
+import { syncJob } from '../../src/core/automation.js';
+import { jobFolder } from '../../src/core/datafolder.js';
+import { addDays, today } from '../../src/core/util.js';
 
 const PASSWORD = 'correct horse battery';
 
@@ -209,4 +223,174 @@ test('a phone paired again after being removed keeps the changes it made meanwhi
   await desk.client.syncOnce();
   assert.equal(desk.store.get('clients', c.id)?.name, 'Written while removed');
   await s.srv.close();
+});
+
+// ---- server services: handing keys over, sent copies ----
+let mock;
+test.before(async () => { mock = await startMockApis(); });
+test.after(async () => { await mock.close(); });
+
+// A computer that talks to the mock APIs, with its data folder and settings folder known.
+async function computer(name) {
+  const configDir = tmpDir('kbsp-config-');
+  const host = nodeHost({ configDir });
+  await host.configSet({ endpoints: mock.endpoints });
+  const session = new Session(host, await loadSql());
+  await session.start();
+  const dataDir = tmpDir();
+  await session.setup({ dataDir, deviceName: name });
+  const ctx = { host, store: session.store, config: session.config };
+  const client = new SyncClient(ctx, { pushDelayMs: 10, pullEveryMs: 100000 });
+  return { ctx, store: session.store, client, dataDir, configDir };
+}
+
+async function serverWithWorker() {
+  const srv = createSyncServer({ dbPath: path.join(tmpDir('kbsp-sync-'), 'sync.db'), adminPassword: PASSWORD, worker: { SQL: await loadSql(), endpoints: mock.endpoints } });
+  const url = await srv.listen(0, '127.0.0.1');
+  const desk = await computer('Mac');
+  await desk.client.connect({ url, password: PASSWORD, deviceName: 'Mac' });
+  return { srv, url, desk };
+}
+
+test('handing keys over and taking them back', async () => {
+  const dm = mock.state.dm;
+  dm.convs.length = 0; dm.sent.length = 0;
+  const s = await serverWithWorker();
+  const { desk } = s;
+  await connectInstagram(desk.ctx, mock.state.fb.token);
+  const keys = await serviceSecrets(desk.ctx, 'instagram');
+  await assert.rejects(desk.client.setServerService('instagram', { password: 'nope nope', ...keys }), /Wrong password/);
+  await desk.client.setServerService('instagram', { password: PASSWORD, ...keys });
+  await s.srv.worker.tick();
+  await desk.client.syncOnce();
+  const ig = serverServices(desk.store).instagram;
+  assert.equal(ig.on, true);
+  assert.equal(ig.fingerprint, await localFingerprint(desk.ctx, 'instagram'));
+  assert.ok(ig.checkedAt, 'the server checked DMs');
+  await assert.rejects(desk.client.removeServerService('instagram', 'nope nope'), /Wrong password/);
+  await desk.client.removeServerService('instagram', PASSWORD);
+  await s.srv.worker.tick();
+  await desk.client.syncOnce();
+  assert.deepEqual(serverServices(desk.store).instagram, { on: false });
+  // the server password is never kept on the computer: not in its settings, keys or data folder
+  await desk.store.flush();
+  const files = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, String(f))).filter((f) => fs.statSync(f).isFile());
+  const all = [...files(desk.configDir), ...files(desk.dataDir)];
+  assert.ok(all.some((f) => f.endsWith('studio.db')), 'the database is checked too');
+  for (const f of all) assert.ok(!fs.readFileSync(f).includes(Buffer.from(PASSWORD)), f);
+  await s.srv.close();
+});
+
+// A contract made on the computer, sent from the phone by the server's worker, signed by the
+// client before this computer fetched the sent copy.
+async function signedFromPhone() {
+  const s = await serverWithWorker();
+  const { desk } = s;
+  const { store } = desk;
+  const png = fs.readFileSync(new URL('../support/signature.txt', import.meta.url), 'utf8').trim();
+  store.setSetting('business', { ...store.getSetting('business'), signatureImage: png });
+  const client = store.save('clients', { name: 'Nathan', email: 'nathan@example.com' });
+  const pkg = store.list('packages').find((p) => p.type === 'proposal');
+  const job = store.save('jobs', { client_id: client.id, type: 'proposal', stage: 'quoted', shoot_date: addDays(today(), 5), start_time: '16:30', coverage_minutes: 60, location_name: 'Bolsa Chica', package_id: pkg.id });
+  syncJob(store, job.id);
+  const c = createContract(store, store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(desk.ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  await desk.client.setServerService('esign', { password: PASSWORD, ...await serviceSecrets(desk.ctx, 'esign') });
+  await desk.client.syncOnce();
+  const phone = await computer('Pixel');
+  await phone.client.pair({ url: s.url, code: (await desk.client.newPairingCode()).code, deviceName: 'Pixel' });
+  const req = queueRequest(phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await phone.client.syncOnce();
+  await s.srv.worker.tick();
+  await phone.client.syncOnce();
+  assert.equal(phone.store.get('service_requests', req.id).status, 'sent');
+  await desk.client.syncOnce();
+  const waiting = store.get('contracts', c.id);
+  assert.equal(waiting.sent_copy_on_server, 1);
+  assert.equal(waiting.pdf_path, null);
+  // the client signs before this computer ever saw the sent copy
+  mock.state.documenso.complete(waiting.esign_id);
+  const dir = jobFolder(store.get('clients', client.id), store.get('jobs', job.id));
+  return { s, desk, store, c, dir };
+}
+
+test('sent copy saved before the signature check', async () => {
+  const { s, desk, store, c, dir } = await signedFromPhone();
+  // one pass of syncIntegrations: sent copies first, then the signature check
+  assert.equal(await fetchSentCopies(desk.ctx, desk.client), 1);
+  await checkAllPending(desk.ctx);
+  const after = store.get('contracts', c.id);
+  assert.equal(after.pdf_path, `${dir}/KBSP_CONTRACT_NATHAN_PROPOSAL.pdf`);
+  assert.ok(!after.sent_copy_on_server);
+  assert.deepEqual(fs.readFileSync(path.join(desk.dataDir, after.pdf_path)), Buffer.from(mock.state.documenso.lastFile.bytes), 'the exact bytes the client got');
+  assert.equal(after.signed_pdf_path, `${dir}/KBSP_CONTRACT_NATHAN_PROPOSAL_SIGNED.pdf`);
+  assert.ok(fs.existsSync(path.join(desk.dataDir, after.signed_pdf_path)));
+  assert.equal(after.status, 'signed');
+  // the flag is cleared everywhere, and the server lets its copy go
+  assert.equal(await fetchSentCopies(desk.ctx, desk.client), 0);
+  await desk.client.syncOnce();
+  await s.srv.worker.tick();
+  assert.equal(s.srv.worker.sentCopy(c.id), null);
+  await s.srv.close();
+});
+
+test('signed before the sent copy could be fetched: both still share a name', async () => {
+  const { s, desk, store, c, dir } = await signedFromPhone();
+  const name = contractFileName(store.get('contracts', c.id).data, getBusiness(store));
+  assert.equal(name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  // the server can't be reached for the file, but the signature check goes ahead
+  assert.equal(await fetchSentCopies(desk.ctx, { fetchFile: async () => { throw new Error('Network error: timed out'); } }), 0);
+  await checkAllPending(desk.ctx);
+  const signed = store.get('contracts', c.id);
+  assert.equal(signed.signed_pdf_path, `${dir}/KBSP_CONTRACT_NATHAN_PROPOSAL_SIGNED.pdf`);
+  assert.equal(signed.sent_copy_on_server, 1);
+  // later the sent copy arrives beside it
+  assert.equal(await fetchSentCopies(desk.ctx, desk.client), 1);
+  const after = store.get('contracts', c.id);
+  assert.equal(after.pdf_path, `${dir}/${name}`);
+  assert.deepEqual(fs.readFileSync(path.join(desk.dataDir, after.pdf_path)), Buffer.from(mock.state.documenso.lastFile.bytes));
+  assert.ok(fs.existsSync(path.join(desk.dataDir, after.signed_pdf_path)));
+  await s.srv.close();
+});
+
+test('fetchSentCopies does nothing without a flag', async () => {
+  const desk = await computer('Mac');
+  const { store } = desk;
+  const job = store.save('jobs', { client_id: store.save('clients', { name: 'Ana' }).id, type: 'proposal', stage: 'quoted' });
+  const plain = store.save('contracts', { job_id: job.id, pdf_path: 'Clients/x.pdf' });
+  const calls = [];
+  const fake = (answer) => ({ fetchFile: async (p) => { calls.push(p); return answer(p); } });
+  assert.equal(await fetchSentCopies(desk.ctx, fake(() => { throw new Error('should not be asked'); })), 0);
+  assert.deepEqual(calls, []);
+  assert.equal(store.get('contracts', plain.id).pdf_path, 'Clients/x.pdf');
+  // not on the server (yet): the flag stays; one that fails doesn't stop the others
+  const gone = store.save('contracts', { job_id: job.id, pdf_path: null, sent_copy_on_server: 1 });
+  const broken = store.save('contracts', { job_id: job.id, pdf_path: null, sent_copy_on_server: 1 });
+  const fine = store.save('contracts', { job_id: job.id, pdf_path: null, sent_copy_on_server: 1 });
+  const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 1, 2, 3]);
+  const n = await fetchSentCopies(desk.ctx, fake((p) => {
+    if (p.endsWith(gone.id)) return null;
+    if (p.endsWith(broken.id)) throw new Error('Network error: connection reset');
+    return { bytes, fileName: 'Ana – Contract.pdf' };
+  }));
+  assert.equal(n, 1);
+  assert.deepEqual(calls.sort(), [gone.id, broken.id, fine.id].map((id) => `/files/contracts/${id}`).sort());
+  assert.equal(store.get('contracts', gone.id).sent_copy_on_server, 1);
+  assert.equal(store.get('contracts', broken.id).sent_copy_on_server, 1);
+  const done = store.get('contracts', fine.id);
+  assert.ok(!done.sent_copy_on_server);
+  assert.match(done.pdf_path, /^Clients\/Ana\/.+\/Ana – Contract\.pdf$/);
+  assert.deepEqual(new Uint8Array(fs.readFileSync(path.join(desk.dataDir, done.pdf_path))), bytes);
+  // its job isn't on this computer: skipped, the flag stays so the copy is fetched once the job arrives
+  const orphanJob = store.save('jobs', { client_id: store.list('clients')[0].id, type: 'proposal', stage: 'quoted' });
+  const orphan = store.save('contracts', { job_id: orphanJob.id, pdf_path: null, sent_copy_on_server: 1 });
+  store.remove('jobs', orphanJob.id);
+  calls.length = 0;
+  assert.equal(await fetchSentCopies(desk.ctx, fake(() => ({ bytes, fileName: 'x.pdf' }))), 2, 'the two left waiting are saved this time');
+  assert.deepEqual(calls.sort(), [gone.id, broken.id].map((id) => `/files/contracts/${id}`).sort(), 'the orphan is not asked for');
+  assert.equal(store.get('contracts', orphan.id).sent_copy_on_server, 1);
+  calls.length = 0;
+  assert.equal(await fetchSentCopies(desk.ctx, fake(() => ({ bytes, fileName: 'x.pdf' }))), 0, 'and again: no throw, nothing fetched');
+  assert.deepEqual(calls, []);
+  assert.equal(store.get('contracts', orphan.id).sent_copy_on_server, 1);
 });

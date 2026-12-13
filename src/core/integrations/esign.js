@@ -11,8 +11,8 @@
 //   create(ctx, request)        -> { id, link, ownerLink }
 //   fetch(ctx, id, { download }) -> { status, completedAt, signedPdf?, auditPdf? }
 // Everything else (rendering the PDF, updating the job, saving files) happens here.
-import { IntegrationError, getIntegration, setIntegration } from './context.js';
-import { renderContractPdf } from '../contracts.js';
+import { IntegrationError, afterSend, getIntegration, setIntegration } from './context.js';
+import { renderContractPdf, contractFileName } from '../contracts.js';
 import { getBusiness } from '../seed.js';
 import { jobFolder, writeDoc } from '../datafolder.js';
 import { logActivity, syncJob } from '../automation.js';
@@ -39,7 +39,7 @@ export async function esignStatus(ctx, providerId) {
 
 export async function sendForSignature(ctx, contractId, { email, sendEmail = true, message } = {}) {
   const { store } = ctx;
-  const p = esignProvider(store);
+  const p = ctx.pinned?.esign ? byId(ctx.pinned.esign.provider) : esignProvider(store);
   const c = store.get('contracts', contractId);
   const job = store.get('jobs', c.job_id);
   const client = store.get('clients', job.client_id);
@@ -62,17 +62,24 @@ export async function sendForSignature(ctx, contractId, { email, sendEmail = tru
     subject: `Your contract with ${business.businessName || business.ownerName || 'your photographer'}: please sign`,
     replyTo: business.email || undefined, contractId,
   });
-  // keep a copy of exactly what was sent; the signed copy is named after it
-  const sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
-  store.batch(() => {
-    store.patch('contracts', c.id, {
-      pdf_path: sentPath,
-      esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
-      status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
+  // The service has it now: an error from here on must not read as "not sent".
+  try {
+    // keep a copy of exactly what was sent; the signed copy is named after it
+    // (on the server there is no data folder: the hook keeps the bytes and computers fetch them)
+    // (keepSentCopy returns true once the copy is kept; otherwise the contract isn't flagged)
+    let sentPath = null, kept = false;
+    if (ctx.keepSentCopy) kept = (await ctx.keepSentCopy(contractId, fileName, bytes)) === true;
+    else sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
+    store.batch(() => {
+      store.patch('contracts', c.id, {
+        ...(!ctx.keepSentCopy ? { pdf_path: sentPath } : kept ? { pdf_path: null, sent_copy_on_server: 1 } : {}),
+        esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
+        status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
+      });
+      logActivity(store, { client_id: job.client_id, job_id: job.id, kind: 'system', body: `Sent for e-signature with ${p.label}${sendEmail ? ' to ' + email : ' (link to text)'}` });
+      syncJob(store, job.id);
     });
-    logActivity(store, { client_id: job.client_id, job_id: job.id, kind: 'system', body: `Sent for e-signature with ${p.label}${sendEmail ? ' to ' + email : ' (link to text)'}` });
-    syncJob(store, job.id);
-  });
+  } catch (e) { throw afterSend(e); }
   return { id: res.id, link: res.link, ownerLink: res.ownerLink, provider: p.id };
 }
 
@@ -92,7 +99,9 @@ export async function checkSignature(ctx, contractId) {
   const client = store.get('clients', job.client_id);
   const dir = jobFolder(client, job);
   if (r.signedPdf) {
-    const name = `${(c.pdf_path || 'CONTRACT.pdf').split('/').pop().replace(/\.pdf$/i, '')}_SIGNED.pdf`;
+    // no sent copy here yet (the server sent it and it hasn't been fetched): the name it will get
+    const sentName = c.pdf_path ? c.pdf_path.split('/').pop() : sentCopyName(store, c);
+    const name = `${sentName.replace(/\.pdf$/i, '')}_SIGNED.pdf`;
     patch.signed_pdf_path = await writeDoc(host, dir, name, r.signedPdf);
   }
   if (r.auditPdf) await writeDoc(host, dir, 'Signature audit log.pdf', r.auditPdf);
@@ -103,6 +112,11 @@ export async function checkSignature(ctx, contractId) {
     syncJob(store, job.id);
   });
   return r.status;
+}
+
+// The name sendForSignature gives the sent copy.
+function sentCopyName(store, c) {
+  try { return contractFileName(c.data, getBusiness(store)); } catch { return 'CONTRACT.pdf'; }
 }
 
 // Called every sync: check each contract that is out for signature.

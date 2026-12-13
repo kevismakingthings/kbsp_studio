@@ -44,3 +44,7 @@ export function apiError(service, res) {
 export const getIntegration = (store, key) => store.getSetting(`integration.${key}`) || {};
 export const setIntegration = (store, key, patch) =>
   store.setSetting(`integration.${key}`, { ...getIntegration(store, key), ...patch }, { silent: true });
+
+// An error after the service took the request: it went out, whatever failed afterwards, so the
+// server's worker reports it as "may have been sent", never "not sent".
+export const afterSend = (e) => Object.assign(e instanceof Error ? e : new Error(String(e)), { afterSend: true });

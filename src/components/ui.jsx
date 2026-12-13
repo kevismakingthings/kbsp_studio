@@ -115,8 +115,8 @@ export function UiProvider({ children }) {
     setToasts((t) => [...t.slice(-2), { id, msg, error }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), error ? ms * 2 : ms);
   }, []);
-  const ask = useCallback((message, { title = 'Are you sure?', ok = 'OK', cancel = 'Cancel', danger = false, input, placeholder, choices } = {}) =>
-    new Promise((resolve) => setDialog({ message, title, ok, cancel, danger, input, placeholder, choices, resolve })), []);
+  const ask = useCallback((message, { title = 'Are you sure?', ok = 'OK', cancel = 'Cancel', danger = false, input, inputType = 'text', placeholder, choices } = {}) =>
+    new Promise((resolve) => setDialog({ message, title, ok, cancel, danger, input, inputType, placeholder, choices, resolve })), []);
   const run = useCallback(async (fn, okMsg) => {
     try { const r = await fn(); const m = typeof okMsg === 'function' ? okMsg(r) : okMsg; if (m) toast(m); return r; }
     catch (e) { console.error(e); toast(e.message || String(e), { error: true }); return undefined; }
@@ -147,7 +147,7 @@ function AskDialog({ d, done }) {
       )}>
       {d.message && <p className="dialog-msg">{d.message}</p>}
       {d.input !== undefined && (
-        <input ref={ref} value={v} placeholder={d.placeholder} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') done(v); }} />
+        <input ref={ref} type={d.inputType} value={v} placeholder={d.placeholder} onChange={(e) => setV(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') done(v); }} />
       )}
     </Modal>
   );

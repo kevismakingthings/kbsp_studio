@@ -11,12 +11,12 @@ export const DOCUSEAL_SERVERS = [
   { id: 'https://api.docuseal.com', label: 'docuseal.com (US)' },
   { id: 'https://api.docuseal.eu', label: 'docuseal.eu (EU)' },
 ];
-const baseUrl = (store) => (getIntegration(store, 'docuseal').baseUrl || DOCUSEAL_SERVERS[0].id).replace(/\/+$/, '');
+const baseUrl = (ctx) => ((ctx.pinned?.esign?.provider === 'docuseal' && ctx.pinned.esign.baseUrl) || getIntegration(ctx.store, 'docuseal').baseUrl || DOCUSEAL_SERVERS[0].id).replace(/\/+$/, '');
 
 async function call(ctx, method, path, json) {
   const key = await ctx.host.secretGet(KEY);
   if (!key) throw new IntegrationError('Add your DocuSeal API key in Settings > Connections.', { reconnect: true });
-  const r = await ctx.host.http({ method, url: baseUrl(ctx.store) + path, json, headers: { 'X-Auth-Token': key } });
+  const r = await ctx.host.http({ method, url: baseUrl(ctx) + path, json, headers: { 'X-Auth-Token': key } });
   if (!r.ok) throw apiError('DocuSeal', r);
   return r.json();
 }
@@ -27,11 +27,12 @@ const area = (a) => ({ page: a.page, x: a.x / KBContract.PAGE_W, y: a.y / KBCont
 export const docuseal = {
   id: 'docuseal',
   label: 'DocuSeal',
+  secretKey: KEY,
   servers: DOCUSEAL_SERVERS,
 
   async status(ctx) {
     const cfg = getIntegration(ctx.store, 'docuseal');
-    return { connected: !!(await ctx.host.secretGet(KEY)), baseUrl: baseUrl(ctx.store), lastError: cfg.lastError };
+    return { connected: !!(await ctx.host.secretGet(KEY)), baseUrl: baseUrl(ctx), lastError: cfg.lastError };
   },
   async saveConfig(ctx, { apiKey, baseUrl: url }) {
     if (apiKey) await ctx.host.secretSet(KEY, apiKey.trim());
@@ -62,7 +63,7 @@ export const docuseal = {
     if (message) body.message = message;
     const res = await call(ctx, 'POST', '/submissions/pdf', body);
     const subs = res.submitters || [];
-    const linkOf = (s) => s && (s.embed_src || (s.slug ? `${baseUrl(ctx.store).replace('://api.', '://').replace(/\/api$/, '')}/s/${s.slug}` : null));
+    const linkOf = (s) => s && (s.embed_src || (s.slug ? `${baseUrl(ctx).replace('://api.', '://').replace(/\/api$/, '')}/s/${s.slug}` : null));
     return {
       id: res.id,
       link: linkOf(subs.find((s) => s.role === 'Client') || subs[0]),
