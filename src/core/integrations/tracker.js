@@ -24,9 +24,9 @@ export const TRACKER_STEPS = [
   { id: 'contract', label: 'Contract' },
   { id: 'deposit', label: 'Deposit' },
   { id: 'planning', label: 'Planning' },
+  { id: 'final_payment', label: 'Final payment' },
   { id: 'shoot', label: 'Shoot day' },
   { id: 'editing', label: 'Editing' },
-  { id: 'final_payment', label: 'Final payment' },
   { id: 'gallery', label: 'Gallery' },
   { id: 'review', label: 'Review' },
   { id: 'complete', label: 'All done' },
@@ -43,7 +43,8 @@ const SHOOT_WORDS = {
   proposal: 'proposal', wedding: 'wedding', engagement: 'engagement session', family: 'family session',
   graduation: 'grad session', headshot: 'headshots', pet: 'pet session', event: 'event', other: 'shoot',
 };
-// The shoot is "coming up" (the shoot day step) this many days before it.
+// The shoot is "coming up" (the shoot day step) this many days before it; the balance shows as the
+// current step once the shoot or the balance's due date is this close (it's paid before the shoot).
 export const SHOOT_SOON_DAYS = 7;
 const CODE_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789'; // no 0/o, 1/l/i: easy to read out
 
@@ -110,13 +111,16 @@ export function autoTrackerStep(store, job) {
     case 'quoted': return 'quote';
     case 'contract_sent': return contract && contract.status === 'signed' ? 'deposit' : 'contract';
     case 'booked': {
-      const d = job.shoot_date ? daysBetween(today(), job.shoot_date) : null;
-      return d != null && d <= SHOOT_SOON_DAYS ? 'shoot' : 'planning';
+      const near = (ymd) => { const d = ymd ? daysBetween(today(), ymd) : null; return d != null && d <= SHOOT_SOON_DAYS; };
+      const soon = near(job.shoot_date);
+      const balance = m.payments.find((p) => p.kind === 'balance' && !p.received_at);
+      if (owes && (soon || (balance && near(balance.due_on)))) return 'final_payment';
+      return soon ? 'shoot' : 'planning';
     }
     case 'shot':
     case 'editing': return 'editing';
-    case 'delivered': return owes ? 'final_payment' : 'gallery';
-    case 'review_asked': return owes ? 'final_payment' : job.reviewed_at ? 'complete' : 'review';
+    case 'delivered': return 'gallery';
+    case 'review_asked': return job.reviewed_at ? 'complete' : 'review';
     case 'closed': return 'complete';
     default: return 'inquiry';
   }

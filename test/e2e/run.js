@@ -236,19 +236,19 @@ try {
     assert.equal(pages[code].name, 'Nathan Park');
     assert.equal(pages[code].shoot, 'proposal');
     assert.equal(pages[code].date, shootDate);
-    assert.equal(pages[code].step, 'shoot', 'booked, shoot in 5 days');
+    assert.equal(pages[code].step, 'final_payment', 'booked, shoot in 5 days, balance unpaid');
     assert.equal(pages[code].package, 'Proposal');
     // back on the job: a note and a link reach the page
     await nav('Pipeline');
     await page.locator('.kcard', { hasText: 'Nathan Park' }).click();
     await card.waitFor();
     if (SHOTS) await card.screenshot({ path: path.join(SHOTS, 'client-tracker.png') });
-    await (await fieldInput('Note on "Shoot day"')).fill('Meet at the north lot');
+    await (await fieldInput('Note on "Final payment"')).fill('Zelle or Venmo is fine');
     await (await fieldInput('Questionnaire link')).fill('https://forms.example/q');
     await (await fieldInput('Questionnaire link')).press('Tab');
     await page.waitForFunction(async (c) => {
       const p = await (await fetch('/__test/tracker-pages')).json();
-      return p[c] && p[c].notes.shoot === 'Meet at the north lot' && p[c].links.planning === 'https://forms.example/q';
+      return p[c] && p[c].notes.final_payment === 'Zelle or Venmo is fine' && p[c].links.planning === 'https://forms.example/q';
     }, code, { timeout: 15000 });
     // set the step by hand
     await (await fieldInput('Step shown')).selectOption('planning');
