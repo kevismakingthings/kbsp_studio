@@ -192,3 +192,21 @@ test('a newly paired phone takes the studio as it is: its own starter data is no
   assert.equal(desk.store.list('snippets').length, before.snippets);
   await s.srv.close();
 });
+
+test('a phone paired again after being removed keeps the changes it made meanwhile', async () => {
+  const s = await server();
+  const desk = await device('Mac');
+  await desk.client.connect({ url: s.url, password: PASSWORD, deviceName: 'Mac' });
+  const phone = await pairPhone(desk, s.url);
+  const phoneId = (await desk.client.devices()).find((d) => d.name === 'Pixel').deviceId;
+  await desk.client.revoke(phoneId);
+  const c = phone.store.save('clients', { name: 'Written while removed' });
+  await phone.client.syncOnce();
+  assert.equal(phone.client.status.state, 'disconnected');
+  await phone.client.disconnect(); // "Pair again"
+  const { code } = await desk.client.newPairingCode();
+  await phone.client.pair({ url: s.url, code, deviceName: 'Pixel' });
+  await desk.client.syncOnce();
+  assert.equal(desk.store.get('clients', c.id)?.name, 'Written while removed');
+  await s.srv.close();
+});

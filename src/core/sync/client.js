@@ -96,7 +96,9 @@ export class SyncClient extends Emitter {
   async pair({ url, code, deviceName }) {
     url = cleanUrl(url);
     const r = await this.request('POST', '/pair', { url, token: null, json: { code, name: deviceName } });
-    resetForJoin(this.ctx.store);
+    // Only the first time: a device paired again (after being removed) keeps the changes it still has to send.
+    if (!localState(this.ctx.store).joined) resetForJoin(this.ctx.store);
+    setLocalState(this.ctx.store, { joined: true });
     await this.saveConnection(url, deviceName, r);
     return this.syncOnce();
   }
