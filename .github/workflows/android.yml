@@ -1,12 +1,19 @@
 # Builds the Android app (an APK for 64-bit ARM phones). Runs on pushes to branches other than main,
-# so a change can be tried before it's released, and from build.yml when a version is released.
+# so a change can be tried before it's released (the APK is attached to the run, unsigned), and from
+# build.yml when a version is released: then it signs the APK with the release key and adds it and
+# latest-android.json (which installed phone apps read to offer the update) to the draft release.
+# Signing needs the repository secrets ANDROID_KEYSTORE_B64 (the keystore, base64) and
+# ANDROID_KEYSTORE_PASSWORD (key alias "kbsp"). Without them the release goes out with no phone app.
 name: android
 
 on:
   push:
     branches-ignore: [main]
-  workflow_call:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      version: { type: string, required: true }
+      notes: { type: string, required: false, default: '' }
 
 jobs:
   android:
@@ -31,3 +38,32 @@ jobs:
           name: kbsp-studio-android
           path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+
+      - name: Sign and add to the release
+        if: inputs.version != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VERSION: ${{ inputs.version }}
+          NOTES: ${{ inputs.notes }}
+        shell: bash
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "::warning::ANDROID_KEYSTORE_B64 / ANDROID_KEYSTORE_PASSWORD aren't set: releasing without the phone app."
+            exit 0
+          fi
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          UNSIGNED=$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          KS="$RUNNER_TEMP/kbsp.keystore"
+          echo "$KEYSTORE_B64" | base64 -d > "$KS"
+          OUT="KBSP.Studio_${VERSION}.apk"
+          "$TOOLS/zipalign" -f -p 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+          "$TOOLS/apksigner" sign --ks "$KS" --ks-key-alias kbsp --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEYSTORE_PASSWORD --out "$OUT" "$RUNNER_TEMP/aligned.apk"
+          "$TOOLS/apksigner" verify "$OUT"
+          rm -f "$KS"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${OUT}"
+          jq -n --arg version "$VERSION" --arg url "$URL" --arg notes "$NOTES" '{version: $version, url: $url, notes: $notes}' > latest-android.json
+          cat latest-android.json
+          gh release upload "v$VERSION" "$OUT" latest-android.json --clobber --repo "$GITHUB_REPOSITORY"

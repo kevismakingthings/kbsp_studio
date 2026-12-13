@@ -84,3 +84,18 @@ test('updates: errors are explained, and a failed install can be retried', async
   assert.equal(plain.state.status, 'unsupported');
   assert.equal(await plain.check(), null);
 });
+
+test('android update check: a newer version is offered, the same one or a bad file is not', async () => {
+  const { checkAndroidUpdate, ANDROID_LATEST_URL } = await import('../../src/mobile/updates.js');
+  const asked = [];
+  const host = (status, text) => ({ http: async (req) => { asked.push(req.url); return { status, ok: status === 200, text, json: () => { try { return JSON.parse(text); } catch { return null; } } }; } });
+  const latest = JSON.stringify({ version: '1.6.1', url: 'https://github.com/kevismakingthings/kbsp_studio/releases/download/v1.6.1/KBSP.Studio_1.6.1.apk', notes: 'Faster sync' });
+  assert.deepEqual(await checkAndroidUpdate(host(200, latest), '1.6.0'), { version: '1.6.1', url: 'https://github.com/kevismakingthings/kbsp_studio/releases/download/v1.6.1/KBSP.Studio_1.6.1.apk', notes: 'Faster sync' });
+  assert.equal(asked[0], ANDROID_LATEST_URL);
+  assert.equal(await checkAndroidUpdate(host(200, latest), '1.6.1'), null);
+  assert.equal(await checkAndroidUpdate(host(200, latest), '1.10.0'), null, 'compares numbers, not text');
+  assert.equal(await checkAndroidUpdate(host(200, '<html>not json'), '1.6.0'), null);
+  assert.equal(await checkAndroidUpdate(host(200, JSON.stringify({ version: '9.0.0', url: 'http://evil.example/x.apk' })), '1.6.0'), null, 'only GitHub release downloads');
+  assert.equal(await checkAndroidUpdate(host(404, ''), '1.6.0'), null);
+  assert.equal(await checkAndroidUpdate({ http: async () => { throw new Error('offline'); } }, '1.6.0'), null);
+});

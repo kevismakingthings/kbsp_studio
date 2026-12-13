@@ -139,9 +139,19 @@ jobs:
             ghcr.io/kevismakingthings/kbsp-sync:latest
             ghcr.io/kevismakingthings/kbsp-sync:${{ needs.version.outputs.version }}
 
+  # The phone app: signed and added to the draft release (android.yml).
+  android:
+    needs: [version, build]
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/android.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      notes: ${{ needs.version.outputs.notes }}
+    secrets: inherit
+
   # The release stays a draft until every installer is on it, so apps never see a half-finished one.
   publish:
-    needs: [version, build]
+    needs: [version, build, android]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-22.04
     steps:
