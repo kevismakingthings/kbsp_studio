@@ -6,11 +6,13 @@ Date: 2026-12-13. Status: proposed. Builds on `2026-12-13-mobile-companion-desig
 
 The phone app (1.6.0) can show Instagram DMs and a job's contract status, but can't act on them: replies and contracts go out from a computer. Kev is often away from both computers (at a shoot, after a consult in a park) exactly when a client is ready: they DM a question, or they want to book on the spot. Kev chose these two actions as the first part of phase 2, ahead of phone notifications.
 
-Success: with both computers closed, Kev can reply to a DM and make, check and send a contract from the phone, and see that it went out (or why it didn't).
+Success: with both computers closed, new DMs (including first messages from new people) reach the phone within a few minutes, and Kev can reply to them and make, check and send a contract from the phone, and see that it went out (or why it didn't).
 
 ## What Kev sees
 
 **On the computer, once:** Settings → Sync gets a **Server services** section with two switches: **Instagram replies** and **E-signing** (Documenso or DocuSeal, whichever is set up). Turning one on asks for the server password, then copies that service's keys from this computer's keychain to the server. The section then shows "Running on the server" and any error the server reports for it. Turning it off removes the keys from the server.
+
+**New DMs with the computers closed:** while Instagram replies run on the server, the server also checks for new DMs every 2 minutes, so new messages and new conversations show up on the phone within a few minutes (no phone notification yet; that's the next part).
 
 **On the phone, a DM:** the conversation screen gets a reply box with the saved replies (snippets) under it, as on the computer. **Send** shows the message at once as a bubble marked "Sending…", then "Sent", or "Not sent: <reason>" with **Try again**. Instagram's 24-hour rule applies as on the computer: once the window has closed, the box is replaced by **Reply in Instagram** (today's button).
 
@@ -34,7 +36,7 @@ A draft contract made on the computer can be checked and sent the same way from 
 
 ## Non-goals (this part)
 
-- Phone notifications, the server checking DMs, the server checking signature status, Google Calendar and Home Assistant to-do sync on the server. These are the next parts of phase 2. Until then the computers keep doing all background syncing exactly as today (including downloading signed contracts).
+- Phone notifications, the server checking signature status, Google Calendar and Home Assistant to-do sync on the server. These are the next parts of phase 2. Until then the computers keep doing the rest of the background syncing exactly as today (including downloading signed contracts, and Instagram posts and insights).
 - Editing contract clauses, wording or templates on the phone.
 - Sending photos or attachments in DMs.
 - Routing the computer's own replies or contracts through the server: the computer keeps sending directly.
@@ -84,9 +86,11 @@ A new synced table, `service_requests`: `kind` (`ig_reply` | `esign_send`), `pay
 - Runs at once when a push brings in a `queued` request (and also every 30 s, to catch anything missed). It handles requests one at a time, oldest first.
 - For each request: set `sending` and **sync that before calling the service**; call the service; set `sent` with the result, or `failed` with the message from the service code's own error (the same friendly messages the computer shows). On start-up, any request still `sending` becomes `unknown` ("May have been sent: check Instagram / Documenso"), never retried.
 - A request for a service that isn't running on the server fails at once with "Turn on <service> in Settings → Sync on the computer."
+- **DM checks:** while Instagram is on, the worker runs `syncInstagramMessages` every 2 minutes (with its desktop notification turned off), and once more just before sending an `ig_reply`, so the 24-hour check uses fresh data. Kev agreed to add this after the review found that, without it, the phone never sees DMs that arrive while the computers are closed.
+- **The computers stand down:** a computer skips its own DM checks while `server.services.instagram` is on **and** the worker's `checkedAt` (written after each check) is under 10 minutes old. If the server stops checking, the computers start again on their own, so DMs never go unchecked because the server is down. A computer still sends its own replies directly.
 - `ig_reply`: `sendInstagramMessage(ctx, thread_id, text)`. The 24-hour window is checked when it actually sends (a reply queued offline for a day fails with the window message).
 - `esign_send`: `sendForSignature`, with one change in `esign.js`: where it writes the sent copy, the server keeps the bytes in `/data/worker/files/` instead of the data folder and records on the contract that the sent copy is waiting on the server (see below). The computer path is unchanged.
-- The worker writes each service's state to a synced setting `server.services`: `{ instagram: { on, since, lastError }, esign: { on, provider, since, lastError } }`. The phone and the computer read it to decide what to show.
+- The worker writes each service's state to a synced setting `server.services`: `{ instagram: { on, since, checkedAt, lastError }, esign: { on, provider, since, lastError } }`. The phone and the computer read it to decide what to show.
 
 ### Handing keys to the server
 
@@ -118,4 +122,4 @@ Needs a new desktop app, a new phone app and a new server image together (versio
 - How the worker talks to the sync server (loopback HTTP or in-process).
 - Docker image layout (which parts of `src/` and which npm packages it needs).
 - How the computer notices and fetches waiting sent copies (during its normal sync is the obvious place).
-- Tests: unit tests for the worker (each status path, the restart → `unknown` rule, never sending twice), the key endpoints (password required, keys never returned), and an end-to-end run (phone queues a reply and a contract → worker sends them to the mock Instagram and Documenso → phone shows "Sent" → computer saves the sent copy) using the existing mocks in `test/support/mock-apis.js`.
+- Tests: unit tests for the worker (each status path, the computers standing down and taking over again, the restart → `unknown` rule, never sending twice), the key endpoints (password required, keys never returned), and an end-to-end run (phone queues a reply and a contract → worker sends them to the mock Instagram and Documenso → phone shows "Sent" → computer saves the sent copy) using the existing mocks in `test/support/mock-apis.js`.
