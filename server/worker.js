@@ -13,6 +13,7 @@ import { localState, setLocalState } from '../src/core/sync/local.js';
 import { SERVER_SERVICES, SERVICE_LABELS, fingerprint } from '../src/core/services.js';
 import { sendInstagramMessage, syncInstagramMessages } from '../src/core/integrations/igmessages.js';
 import { sendForSignature, ESIGN_PROVIDERS } from '../src/core/integrations/esign.js';
+import { afterSend } from '../src/core/integrations/context.js';
 
 const TICK_MS = 30000;
 const WAKE_MS = 200;
@@ -165,11 +166,12 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
     }
     const contract = store.get('contracts', p.contract_id);
     if (!contract) throw new Error("This contract isn't on the server. Try again once the phone has synced.");
-    // never a second send: only a draft goes out (a send that may have gone through marks it sent)
+    // never a second send: only a draft goes out (a send that went through marks it sent; one
+    // that may have, "unknown", leaves it a draft, and the request is never sent again on its own)
     if (contract.status !== 'draft') throw new Error('This contract was already sent.');
     copyError = null;
     const r = await sendForSignature(ctx, p.contract_id, { email: p.email, sendEmail: p.send_email });
-    setRunState('esign', { lastError: copyError });
+    try { setRunState('esign', { lastError: copyError }); } catch (e) { throw afterSend(e); }
     return { link: r.link || null, ownerLink: r.ownerLink || null };
   }
 
@@ -196,8 +198,9 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
       finish(req.id, 'sent', { result, error: null });
     } catch (e) {
       if (e && e.reconnect) setRunState(name, { lastError: message(e) });
-      // no answer from the service: it may have acted on the request, so it is never "not sent"
-      if (e && e.noResponse) finish(req.id, 'unknown', { error: mayHaveSent(serviceLabel(cur)) });
+      // no answer from the service (it may have acted on the request), or an error after it took
+      // it: never "not sent"
+      if (e && (e.noResponse || e.afterSend)) finish(req.id, 'unknown', { error: mayHaveSent(serviceLabel(cur)) });
       else finish(req.id, 'failed', { error: message(e) });
     }
     return true;

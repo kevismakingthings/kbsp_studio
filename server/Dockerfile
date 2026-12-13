@@ -3,8 +3,10 @@
 FROM node:22-slim
 WORKDIR /app
 # Dependencies at /app, so server/ and src/core/ both resolve sql.js and jspdf.
+# The lockfile pins every package, so each build installs the same ones.
 COPY server/package.json package.json
-RUN npm install --omit=dev --no-audit --no-fund
+COPY server/package-lock.json package-lock.json
+RUN npm ci --omit=dev --omit=optional --no-audit --no-fund
 COPY server/ server/
 COPY src/core/ src/core/
 COPY src/contract/ src/contract/

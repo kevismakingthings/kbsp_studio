@@ -15,7 +15,7 @@
 //   so the history in the app grows over time.
 // - Message requests that have been quiet for 30 days aren't returned.
 // - Reading messages here doesn't mark them read in Instagram; replying does.
-import { IntegrationError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, getIntegration, setIntegration } from './context.js';
 import { get, post, failure, refreshToken, instagramStatus } from './instagram.js';
 import { logActivity } from '../automation.js';
 import { localState, setLocalState } from '../sync/local.js';
@@ -308,16 +308,20 @@ export async function sendInstagramMessage(ctx, threadId, rawText) {
   const t = await refreshToken(ctx);
   const r = await post(ctx, t, '/me/messages', { recipient: { id: th.igsid }, message: { text } });
   if (!r.ok) throw messagingError(r, t);
-  const j = r.json() || {};
-  const at = nowIso();
-  store.batch(() => {
-    store.save('ig_messages', { thread_id: th.id, external_id: j.message_id || null, from_me: 1, text, attachments: [], sent_at: at, claimed: 0 });
-    refreshThread(store, th.id);
-    store.patch('ig_threads', th.id, { read_at: at });
-    if (th.client_id) {
-      const job = store.list('jobs', { where: { client_id: th.client_id }, order: 'created_at desc' }).find((x) => x.stage !== 'lost' && x.stage !== 'closed');
-      logActivity(store, { client_id: th.client_id, job_id: job ? job.id : null, kind: 'dm', body: text.length > 200 ? text.slice(0, 197) + '…' : text });
-    }
-  });
+  // Instagram has it now: an error from here on must not read as "not sent"
+  let j;
+  try {
+    j = r.json() || {};
+    const at = nowIso();
+    store.batch(() => {
+      store.save('ig_messages', { thread_id: th.id, external_id: j.message_id || null, from_me: 1, text, attachments: [], sent_at: at, claimed: 0 });
+      refreshThread(store, th.id);
+      store.patch('ig_threads', th.id, { read_at: at });
+      if (th.client_id) {
+        const job = store.list('jobs', { where: { client_id: th.client_id }, order: 'created_at desc' }).find((x) => x.stage !== 'lost' && x.stage !== 'closed');
+        logActivity(store, { client_id: th.client_id, job_id: job ? job.id : null, kind: 'dm', body: text.length > 200 ? text.slice(0, 197) + '…' : text });
+      }
+    });
+  } catch (e) { throw afterSend(e); }
   return { messageId: j.message_id || null };
 }

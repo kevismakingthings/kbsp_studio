@@ -473,3 +473,37 @@ test('a server in UTC uses the time zone the computer handed over', async () => 
   assert.equal(r.documensoZone, 'America/Los_Angeles');
   assert.deepEqual(r.restart, { tz: 'America/Los_Angeles', zone: 'America/Los_Angeles', date: '2026-12-13' });
 });
+
+test('a send that went out but whose bookkeeping fails is "may have been sent", never "not sent"', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  const c = await withContract(s);
+  await handOver(s, 'instagram');
+  await handOver(s, 'esign');
+  await s.worker.start(s.url);
+  const { host, store } = s.worker.ctx;
+  // the service answers OK, then the next write to the database fails
+  const realHttp = host.http, realBatch = store.batch.bind(store);
+  let answered = false;
+  host.http = async (req) => {
+    const r = await realHttp(req);
+    if (req.method === 'POST' && /\/messages(\?|$)|\/envelope\/distribute$/.test(req.url)) answered = true;
+    return r;
+  };
+  store.batch = (fn) => {
+    if (answered) { answered = false; throw new Error('database is locked'); }
+    return realBatch(fn);
+  };
+  await s.phone.client.syncOnce();
+  const a = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'It went' });
+  const b = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const ra = s.phone.store.get('service_requests', a.id), rb = s.phone.store.get('service_requests', b.id);
+  assert.deepEqual([ra.status, ra.error], ['unknown', 'May have been sent: check Instagram before trying again.']);
+  assert.deepEqual([rb.status, rb.error], ['unknown', 'May have been sent: check Documenso before trying again.']);
+  assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['It went']);
+  assert.equal(mock.state.documenso.lastPayload.externalId, c.id);
+  await s.done();
+});

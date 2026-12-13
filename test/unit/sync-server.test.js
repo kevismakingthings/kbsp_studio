@@ -268,6 +268,22 @@ test('a worker that can\'t start leaves plain sync running', async () => {
   await srv.close();
 });
 
+test('sql.js that can\'t load only turns the services off', async () => {
+  const errors = [];
+  const realError = console.error;
+  console.error = (...a) => errors.push(a.join(' '));
+  try {
+    const srv = createSyncServer({ dbPath: path.join(tmpDir('kbsp-sync-'), 'sync.db'), adminPassword: PW, worker: { loadSql: async () => { throw new Error('sql-wasm.wasm is missing'); } } });
+    const url = await srv.listen(0, '127.0.0.1');
+    assert.equal(srv.worker, null);
+    assert.equal((await fetch(url + '/health')).status, 200);
+    const r = await fetch(url + '/devices', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: PW, name: 'Mac' }) });
+    assert.equal(r.status, 200);
+    assert.ok(errors.some((e) => /the services worker could not start; syncing without it: sql-wasm\.wasm is missing/.test(e)), errors.join('\n'));
+    await srv.close();
+  } finally { console.error = realError; }
+});
+
 test('a bad file id answers 404', async () => {
   const s = await withWorker();
   assert.equal((await s.call('GET', '/files/contracts/%E0', { token: s.token })).status, 404);

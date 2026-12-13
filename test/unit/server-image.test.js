@@ -42,3 +42,12 @@ test('every package the server imports is a dependency of the image', () => {
   const missing = [...bare].filter((s) => !s.startsWith('node:') && !deps.includes(pkg(s)));
   assert.deepEqual(missing, [], 'imported but not in server/package.json dependencies');
 });
+
+test('the image installs from a lockfile that matches server/package.json', () => {
+  assert.ok(copies.includes('server/package-lock.json'), 'server/Dockerfile copies the lockfile');
+  assert.match(dockerfile, /^RUN npm ci\b/m, 'npm ci installs exactly what the lockfile says');
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'server/package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'server/package-lock.json'), 'utf8'));
+  assert.deepEqual(lock.packages[''].dependencies, pkg.dependencies, 'run npm install --package-lock-only for server/package.json');
+  for (const [name, version] of Object.entries(pkg.dependencies)) assert.equal(lock.packages[`node_modules/${name}`].version, version);
+});

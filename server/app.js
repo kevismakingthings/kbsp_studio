@@ -59,8 +59,11 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now, worker
   const startWorker = async (url) => {
     let w = null;
     try {
+      // sql.js is loaded here too (index.js hands over a loader): a broken one only turns services off
+      const SQL = workerOpts.SQL || (workerOpts.loadSql ? await workerOpts.loadSql() : null);
+      if (!SQL) throw new Error('sql.js is not available');
       const { createWorker } = await import('./worker.js');
-      w = await createWorker({ dir: workerOpts.dir || path.join(path.dirname(dbPath), 'worker'), SQL: workerOpts.SQL, endpoints: workerOpts.endpoints || {}, now });
+      w = await createWorker({ dir: workerOpts.dir || path.join(path.dirname(dbPath), 'worker'), SQL, endpoints: workerOpts.endpoints || {}, now });
       const creds = await w.credentials();
       const row = creds && store.st.deviceById.get(creds.deviceId);
       if (!row || row.revoked_at) {

@@ -11,7 +11,7 @@
 //   create(ctx, request)        -> { id, link, ownerLink }
 //   fetch(ctx, id, { download }) -> { status, completedAt, signedPdf?, auditPdf? }
 // Everything else (rendering the PDF, updating the job, saving files) happens here.
-import { IntegrationError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, getIntegration, setIntegration } from './context.js';
 import { renderContractPdf, contractFileName } from '../contracts.js';
 import { getBusiness } from '../seed.js';
 import { jobFolder, writeDoc } from '../datafolder.js';
@@ -62,21 +62,24 @@ export async function sendForSignature(ctx, contractId, { email, sendEmail = tru
     subject: `Your contract with ${business.businessName || business.ownerName || 'your photographer'}: please sign`,
     replyTo: business.email || undefined, contractId,
   });
-  // keep a copy of exactly what was sent; the signed copy is named after it
-  // (on the server there is no data folder: the hook keeps the bytes and computers fetch them)
-  // (keepSentCopy returns true once the copy is kept; otherwise the contract isn't flagged)
-  let sentPath = null, kept = false;
-  if (ctx.keepSentCopy) kept = (await ctx.keepSentCopy(contractId, fileName, bytes)) === true;
-  else sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
-  store.batch(() => {
-    store.patch('contracts', c.id, {
-      ...(!ctx.keepSentCopy ? { pdf_path: sentPath } : kept ? { pdf_path: null, sent_copy_on_server: 1 } : {}),
-      esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
-      status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
+  // The service has it now: an error from here on must not read as "not sent".
+  try {
+    // keep a copy of exactly what was sent; the signed copy is named after it
+    // (on the server there is no data folder: the hook keeps the bytes and computers fetch them)
+    // (keepSentCopy returns true once the copy is kept; otherwise the contract isn't flagged)
+    let sentPath = null, kept = false;
+    if (ctx.keepSentCopy) kept = (await ctx.keepSentCopy(contractId, fileName, bytes)) === true;
+    else sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
+    store.batch(() => {
+      store.patch('contracts', c.id, {
+        ...(!ctx.keepSentCopy ? { pdf_path: sentPath } : kept ? { pdf_path: null, sent_copy_on_server: 1 } : {}),
+        esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
+        status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
+      });
+      logActivity(store, { client_id: job.client_id, job_id: job.id, kind: 'system', body: `Sent for e-signature with ${p.label}${sendEmail ? ' to ' + email : ' (link to text)'}` });
+      syncJob(store, job.id);
     });
-    logActivity(store, { client_id: job.client_id, job_id: job.id, kind: 'system', body: `Sent for e-signature with ${p.label}${sendEmail ? ' to ' + email : ' (link to text)'}` });
-    syncJob(store, job.id);
-  });
+  } catch (e) { throw afterSend(e); }
   return { id: res.id, link: res.link, ownerLink: res.ownerLink, provider: p.id };
 }
 
