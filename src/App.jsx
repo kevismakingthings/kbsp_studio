@@ -91,13 +91,22 @@ function Shell({ host, session }) {
   useEffect(() => { updater.start(); return () => updater.stop(); }, [updater]);
   // KBSP Sync (Settings → Sync): only when connected and this window is the one saving
   const sync = useMemo(() => new SyncClient(ctx), [ctx]);
+  // Saves the exact copies of contracts the sync server sent; never two runs at once.
+  const fetching = useRef(null);
+  const fetchCopies = useCallback(() => {
+    if (store.readOnly || !SyncClient.configured(ctx) || sync.status.state === 'disconnected') return Promise.resolve();
+    if (!fetching.current) fetching.current = fetchSentCopies(ctx, sync).catch((e) => console.warn('sent copies', e)).finally(() => { fetching.current = null; });
+    return fetching.current;
+  }, [ctx, store, sync]);
   useEffect(() => {
     if (!store.readOnly) sync.start();
     const onFocus = () => { if (!store.readOnly) sync.syncOnce(); };
     window.addEventListener('focus', onFocus);
     window.__kbsp = { ...(window.__kbsp || {}), sync };
-    return () => { sync.stop(); window.removeEventListener('focus', onFocus); };
-  }, [sync, store]);
+    // a sync that brought changes in may have flagged a contract the server sent: fetch its copy now
+    const offSynced = sync.on('synced', ({ pulled }) => { if (pulled) fetchCopies(); });
+    return () => { if (typeof offSynced === 'function') offSynced(); sync.stop(); window.removeEventListener('focus', onFocus); };
+  }, [sync, store, fetchCopies]);
   useEffect(() => { window.__kbsp = { ...(window.__kbsp || {}), updater }; }, [updater]);
 
   const navigate = useCallback((page, id, extra) => {
@@ -134,11 +143,11 @@ function Shell({ host, session }) {
     await step('tracker', trackerStatus, syncTracker, 10 * 60 * 1000);
     if (!only || only === 'esign') {
       // contracts sent from the phone: save the exact sent copy first, so the signed copy is named after it
-      if (!store.readOnly && SyncClient.configured(ctx) && sync.status.state !== 'disconnected') await fetchSentCopies(ctx, sync).catch((e) => console.warn('sent copies', e));
+      await fetchCopies();
       await checkAllPending(ctx).catch((e) => console.warn('esign', e));
     }
     return results;
-  }, [ctx, store, sync, toast]);
+  }, [ctx, store, sync, toast, fetchCopies]);
 
   useEffect(() => {
     syncAll(store);

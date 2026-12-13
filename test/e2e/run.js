@@ -764,11 +764,8 @@ try {
     await syncBoth();
     const sel = "select c.id, c.pdf_path, c.sent_copy_on_server from contracts c join jobs j on j.id = c.job_id join clients cl on cl.id = j.client_id where cl.name = 'Mia Chen'";
     let [mine] = await db(sel);
-    assert.equal(mine.sent_copy_on_server, 1, 'the computer knows a sent copy is waiting on the server');
-    // the computer opens (its full background sync runs a few seconds after launch) and fetches it
-    await page.evaluate(() => window.__kbsp.session.close());
-    await page.reload();
-    await page.waitForSelector('.sidebar');
+    // the computer's sync rounds (syncBoth above) bring the flag in and fetch the copy right after
+    await page.evaluate(() => window.__kbsp.sync.syncOnce());
     for (let i = 0; i < 60 && !(mine && mine.pdf_path); i++) { await page.waitForTimeout(250); [mine] = await db(sel); }
     assert.ok(mine && mine.pdf_path, 'the sent contract is in the job folder: ' + JSON.stringify(mine));
     assert.equal(mine.sent_copy_on_server, 0);
