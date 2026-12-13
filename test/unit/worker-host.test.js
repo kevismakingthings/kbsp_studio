@@ -106,3 +106,23 @@ test('a secrets file that is not an object is damaged', async () => {
     await assert.rejects(() => host.secretSet('a', 'b'), /secrets\.json/);
   }
 });
+
+test('a request that gets no full response is marked noResponse', async () => {
+  const host = workerHost(tmpDir('kbsp-worker-'));
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/drop') return req.socket.destroy(); // took the request, never answered
+    res.writeHead(200, { 'content-length': '100' }); // headers, then the body is cut off
+    res.write('only part');
+    setTimeout(() => req.socket.destroy(), 20);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    await assert.rejects(host.http({ method: 'POST', url: base + '/drop', json: { a: 1 } }), (e) => e.noResponse === true && /^Network error: /.test(e.message));
+    await assert.rejects(host.http({ url: base + '/cut' }), (e) => e.noResponse === true && /^Network error: /.test(e.message));
+    await assert.rejects(host.http({ url: 'ftp://x' }), (e) => !e.noResponse);
+  } finally {
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+  }
+});

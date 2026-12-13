@@ -64,13 +64,13 @@ export async function sendForSignature(ctx, contractId, { email, sendEmail = tru
   });
   // keep a copy of exactly what was sent; the signed copy is named after it
   // (on the server there is no data folder: the hook keeps the bytes and computers fetch them)
-  let sentPath = null;
-  if (ctx.keepSentCopy) await ctx.keepSentCopy(contractId, fileName, bytes);
+  // (keepSentCopy returns true once the copy is kept; otherwise the contract isn't flagged)
+  let sentPath = null, kept = false;
+  if (ctx.keepSentCopy) kept = (await ctx.keepSentCopy(contractId, fileName, bytes)) === true;
   else sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
   store.batch(() => {
     store.patch('contracts', c.id, {
-      pdf_path: sentPath,
-      ...(ctx.keepSentCopy ? { sent_copy_on_server: 1 } : {}),
+      ...(!ctx.keepSentCopy ? { pdf_path: sentPath } : kept ? { pdf_path: null, sent_copy_on_server: 1 } : {}),
       esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
       status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
     });

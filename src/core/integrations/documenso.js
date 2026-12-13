@@ -29,7 +29,9 @@ async function call(ctx, method, path, { json, multipart, binary } = {}) {
   try {
     r = await ctx.host.http({ method, url: `${base}/api/v2${path}`, json, multipart, binary, headers: { Authorization: token }, timeoutMs: 60_000 });
   } catch (e) {
-    throw new IntegrationError(`Documenso: can't reach ${base}. Is the server running, and is the address right? (${e.message || e})`);
+    const err = new IntegrationError(`Documenso: can't reach ${base}. Is the server running, and is the address right? (${e.message || e})`);
+    if (e && e.noResponse) err.noResponse = true; // the server's worker must not call it "not sent"
+    throw err;
   }
   if (r.status === 401) throw new IntegrationError('Documenso: the API token was not accepted. Make a new one in Documenso (Settings > API tokens).', { status: 401, reconnect: true });
   if (!r.ok) throw apiError('Documenso', r);

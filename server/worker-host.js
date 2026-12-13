@@ -96,9 +96,12 @@ export function workerHost(dir) {
       if (req.bodyBase64) init.body = Buffer.from(req.bodyBase64, 'base64');
       else if (req.body != null) init.body = req.body;
       if (req.timeoutMs) init.signal = AbortSignal.timeout(req.timeoutMs);
-      let r;
-      try { r = await fetch(req.url, init); } catch (e) { throw new Error('Network error: ' + (e.cause?.message || e.message)); }
-      const buf = Buffer.from(await r.arrayBuffer());
+      // No full response (refused, reset, timed out, body cut off): the request may still have
+      // been acted on, so the error is marked for callers that must not assume it wasn't.
+      const noResponse = (e) => Object.assign(new Error('Network error: ' + (e.cause?.message || e.message)), { noResponse: true });
+      let r, buf;
+      try { r = await fetch(req.url, init); } catch (e) { throw noResponse(e); }
+      try { buf = Buffer.from(await r.arrayBuffer()); } catch (e) { throw noResponse(e); }
       const headers = {};
       r.headers.forEach((v, k) => { headers[k] = v; });
       return req.responseBase64

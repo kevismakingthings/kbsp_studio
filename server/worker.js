@@ -71,15 +71,18 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
   };
 
   // ---------- the sent contract copy ----------
-  // Never throws: the envelope exists by now, so the contract must still be patched.
+  // Never throws: the envelope exists by now, so the contract must still be patched. Returns
+  // true when the copy was kept (only then is the contract flagged as waiting on the server).
   async function keepSentCopy(contractId, fileName, bytes) {
     try {
       if (!safeId(contractId)) throw new Error('unexpected contract id');
       await host.write(`${COPIES}/${contractId}.pdf`, bytes);
       await host.writeText(`${COPIES}/${contractId}.json`, JSON.stringify({ fileName }));
+      return true;
     } catch (e) {
       copyError = `Couldn't keep the sent contract on the server: ${message(e)}`;
       setRunState('esign', { lastError: copyError });
+      return false;
     }
   }
 
@@ -118,13 +121,23 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
   }
   const finish = (id, status, fields = {}) => patchRequest(id, { status, done_at: store.stamp(), ...fields });
 
+  // Where to look to see whether a send went out.
+  function serviceLabel(r) {
+    if (r.kind !== 'esign_send') return 'Instagram';
+    const id = r.payload && typeof r.payload.contract_id === 'string' ? r.payload.contract_id : null;
+    const c = id ? store.get('contracts', id) : null;
+    return providerLabel((services.esign && services.esign.provider) || (c && c.esign_provider));
+  }
+
   // Sends cut off by a restart: they may have gone out, so they are never sent again.
   function markInterrupted() {
     for (const r of store.list('service_requests', { where: { status: 'sending' } })) {
-      const c = r.kind === 'esign_send' && r.payload ? store.get('contracts', r.payload.contract_id) : null;
-      const label = r.kind === 'esign_send' ? providerLabel((services.esign && services.esign.provider) || (c && c.esign_provider)) : 'Instagram';
-      finish(r.id, 'unknown', { error: mayHaveSent(label) });
-      markHandled(r.id);
+      try {
+        finish(r.id, 'unknown', { error: mayHaveSent(serviceLabel(r)) });
+        markHandled(r.id);
+      } catch (e) {
+        console.error('KBSP Sync worker: request', r.id, message(e));
+      }
     }
   }
 
@@ -159,13 +172,15 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
     }
     if (!cur || cur.status !== 'sending') return true; // changed elsewhere meanwhile: leave it
     markHandled(req.id);
-    await store.flush().catch(() => {});
+    await store.flush().catch((e) => console.error('KBSP Sync worker: saving the database:', message(e)));
     try {
       const result = await send(cur);
       finish(req.id, 'sent', { result, error: null });
     } catch (e) {
       if (e && e.reconnect) setRunState(name, { lastError: message(e) });
-      finish(req.id, 'failed', { error: message(e) });
+      // no answer from the service: it may have acted on the request, so it is never "not sent"
+      if (e && e.noResponse) finish(req.id, 'unknown', { error: mayHaveSent(serviceLabel(cur)) });
+      else finish(req.id, 'failed', { error: message(e) });
     }
     return true;
   }
@@ -279,7 +294,7 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
       stopped = true;
       await (queued || running || Promise.resolve());
       if (client) client.stop();
-      await store.flush().catch(() => {});
+      await store.flush().catch((e) => console.error('KBSP Sync worker: saving the database:', message(e)));
     },
 
     async setService(name, { secrets, settings } = {}) {

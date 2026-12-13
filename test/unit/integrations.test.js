@@ -456,7 +456,7 @@ test('keepSentCopy receives the exact bytes and nothing is written to the data f
   await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
   const kept = [];
   const before = fs.readdirSync(dir).length;
-  await sendForSignature({ ...ctx, keepSentCopy: async (id, name, bytes) => { kept.push({ id, name, bytes }); } }, c.id, { email: 'nathan@example.com' });
+  await sendForSignature({ ...ctx, keepSentCopy: async (id, name, bytes) => { kept.push({ id, name, bytes }); return true; } }, c.id, { email: 'nathan@example.com' });
   assert.equal(kept.length, 1);
   assert.equal(kept[0].id, c.id);
   assert.equal(kept[0].name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');

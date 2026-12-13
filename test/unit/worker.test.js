@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { Session } from '../../src/core/session.js';
 import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
@@ -41,7 +42,7 @@ async function device(name) {
 }
 
 // A sync server, a computer, a paired phone and the worker wired to the server by hand.
-async function studio({ now } = {}) {
+async function studio({ now, endpoints = mock.endpoints } = {}) {
   const dm = mock.state.dm;
   dm.convs.length = 0; dm.sent.length = 0; dm.messaging = true; dm.expand = true;
   const srv = createSyncServer({ dbPath: path.join(tmpDir('kbsp-sync-'), 'sync.db'), adminPassword: PASSWORD });
@@ -51,7 +52,7 @@ async function studio({ now } = {}) {
   const phone = await device('Pixel');
   await phone.client.pair({ url, code: (await desk.client.newPairingCode()).code, deviceName: 'Pixel' });
   const dir = tmpDir('kbsp-worker-');
-  const worker = await createWorker({ dir, SQL, endpoints: mock.endpoints, ...(now ? { now } : {}) });
+  const worker = await createWorker({ dir, SQL, endpoints, ...(now ? { now } : {}) });
   const creds = await (await fetch(url + '/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: (await desk.client.newPairingCode()).code, name: 'KBSP Sync server' }) })).json();
   await worker.setCredentials(creds);
   let closed = false;
@@ -83,6 +84,21 @@ async function withContract(s) {
   await documenso.saveConfig(s.desk.ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
   await s.desk.client.syncOnce();
   return c;
+}
+
+// Forwards to the mock APIs, but drops the connection after passing on a POST (the answer is lost).
+async function lossyProxy() {
+  const srv = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const r = await fetch(mock.base + req.url, { method: req.method, headers: { 'content-type': req.headers['content-type'] || 'application/json' }, body: req.method === 'POST' ? Buffer.concat(chunks) : undefined });
+    if (req.method === 'POST') return req.socket.destroy();
+    res.writeHead(r.status, { 'content-type': 'application/json' });
+    res.end(Buffer.from(await r.arrayBuffer()));
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  open.push(() => new Promise((r) => { srv.closeAllConnections?.(); srv.close(r); }));
+  return `http://127.0.0.1:${srv.address().port}`;
 }
 
 const handOver = async (s, name) => s.worker.setService(name, await serviceSecrets(s.desk.ctx, name));
@@ -138,6 +154,11 @@ test('interrupted send becomes unknown', async () => {
   const ctx = s.worker.ctx;
   await new SyncClient(ctx).syncOnce();
   ctx.store.patch('service_requests', req.id, { status: 'sending' });
+  // rows the worker can't make sense of don't hold up the rest
+  const odd = [
+    ctx.store.save('service_requests', { kind: 'esign_send', payload: { contract_id: { not: 'an id' } }, status: 'sending' }),
+    ctx.store.save('service_requests', { kind: 'esign_send', payload: null, status: 'sending' }),
+  ];
   await new SyncClient(ctx).syncOnce();
   await s.worker.stop();
 
@@ -151,6 +172,10 @@ test('interrupted send becomes unknown', async () => {
   assert.equal(after.status, 'unknown');
   assert.equal(after.error, 'May have been sent: check Instagram before trying again.');
   assert.equal(requestView(s.phone.store, after).label, 'May have been sent: check Instagram before trying again.');
+  for (const o of odd) {
+    const r = s.phone.store.get('service_requests', o.id);
+    assert.deepEqual([r.status, r.error], ['unknown', 'May have been sent: check Documenso before trying again.']);
+  }
   assert.equal(mock.state.dm.sent.length, 0);
   await again.stop();
   await s.done();
@@ -300,7 +325,7 @@ test('keys handed over are used and removed', async () => {
   await s.done();
 });
 
-test('a sent copy that can\'t be kept still marks the contract sent', async () => {
+test('a sent copy that can\'t be kept: contract sent, not flagged as waiting on the server', async () => {
   const s = await studio();
   const c = await withContract(s);
   await handOver(s, 'esign');
@@ -314,9 +339,79 @@ test('a sent copy that can\'t be kept still marks the contract sent', async () =
   await s.phone.client.syncOnce();
   assert.equal(s.phone.store.get('service_requests', req.id).status, 'sent');
   const onPhone = s.phone.store.get('contracts', c.id);
-  assert.equal(onPhone.sent_copy_on_server, 1);
+  assert.ok(!onPhone.sent_copy_on_server, 'no copy waiting on the server');
+  assert.equal(onPhone.pdf_path, c.pdf_path ?? null);
+  assert.equal(onPhone.esign_status, 'sent');
   assert.ok(onPhone.esign_link);
   assert.equal(s.worker.sentCopy(c.id), null);
   assert.match(serverServices(s.phone.store).esign.lastError, /^Couldn't keep the sent contract on the server: /);
+  await s.done();
+});
+
+test('reply whose answer is lost becomes unknown, never sent again', async () => {
+  const proxy = await lossyProxy();
+  const s = await studio({ endpoints: { ...mock.endpoints, facebookGraph: `${proxy}/fb/v27.0` } });
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Did this go?' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.deepEqual([r.status, r.error], ['unknown', 'May have been sent: check Instagram before trying again.']);
+  assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Did this go?'], 'Instagram got it once');
+  await s.done();
+});
+
+test('contract send that loses the connection becomes unknown', async () => {
+  const s = await studio();
+  const c = await withContract(s);
+  const drop = http.createServer((req) => req.socket.destroy());
+  await new Promise((r) => drop.listen(0, '127.0.0.1', r));
+  open.push(() => new Promise((r) => { drop.closeAllConnections?.(); drop.close(r); }));
+  await s.worker.setService('esign', { secrets: { documenso_api_token: mock.state.documenso.token }, settings: { provider: 'documenso', baseUrl: `http://127.0.0.1:${drop.address().port}` } });
+  await s.worker.start(s.url);
+  const req = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.deepEqual([r.status, r.error], ['unknown', 'May have been sent: check Documenso before trying again.']);
+  // an answer that is an error stays "failed"
+  await s.worker.setService('esign', { secrets: { documenso_api_token: 'api_WRONG' }, settings: { provider: 'documenso', baseUrl: mock.documensoBase } });
+  const again = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true, retry_of: req.id });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r2 = s.phone.store.get('service_requests', again.id);
+  assert.equal(r2.status, 'failed');
+  assert.match(r2.error, /token was not accepted/);
+  await s.done();
+});
+
+test('offline: the sending mark is not pushed, so the request goes back to queued and nothing is sent', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const { host, store } = s.worker.ctx;
+  const real = host.http;
+  let offline = true;
+  host.http = async (req) => {
+    if (offline && /\/push$/.test(req.url) && req.json.records.some((x) => x.table === 'service_requests')) throw Object.assign(new Error('Network error: connection refused'), { noResponse: true });
+    return real(req);
+  };
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Once the signal is back' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  assert.equal(store.get('service_requests', req.id).status, 'queued');
+  assert.equal(mock.state.dm.sent.length, 0);
+  offline = false;
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  assert.equal(s.phone.store.get('service_requests', req.id).status, 'sent');
+  assert.equal(mock.state.dm.sent.length, 1);
   await s.done();
 });
