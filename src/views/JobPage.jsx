@@ -11,6 +11,10 @@ import { getBusiness, getPrefs } from '../core/seed.js';
 import { geocode } from '../core/integrations/weather.js';
 import { esignStatus, sendForSignature, checkSignature } from '../core/integrations/esign.js';
 import { reviewLink } from '../core/integrations/places.js';
+import { getIntegration } from '../core/integrations/context.js';
+import {
+  TRACKER_STEPS, TRACKER_LINK_STEPS, autoTrackerStep, trackerStepLabel, trackerFor, trackerUrl, trackerStatus, startTracker, stopTracker,
+} from '../core/integrations/tracker.js';
 import { useReschedule, StageSelect, TYPE_OPTIONS, ShootConditions, ContactLinks, SnippetPicker, snippetContext } from './common.jsx';
 import { AvailabilityNote } from './QuickInquiry.jsx';
 import { Timeline } from './ClientPage.jsx';
@@ -49,6 +53,7 @@ export function JobPage({ id }) {
           <ContractCard job={job} client={client} />
           <PaymentsCard job={job} />
           <DeliveryCard job={job} client={client} save={save} />
+          <TrackerCard job={job} client={client} />
           <Timeline jobId={id} clientId={client.id} />
         </div>
         <div>
@@ -328,6 +333,79 @@ function DeliveryCard({ job, client, save }) {
           : <Button onClick={askReview} disabled={!job.delivered_at} title={link ? '' : 'Set up Google reviews in Settings to include your review link'}>
             {job.review_requested_at ? `Asked ${fmtAgo(job.review_requested_at)} · ask again` : 'Ask for a review'}</Button>}
         {!job.reviewed_at && job.review_requested_at && <Button small kind="ghost" onClick={() => save({ reviewed_at: nowIso() })}>They reviewed</Button>}
+      </div>
+    </Card>
+  );
+}
+
+// The client's page on kev-bot.me: where their shoot is at, from the inquiry to the review.
+function TrackerCard({ job, client }) {
+  const { ctx, store, host, navigate, syncIntegrations } = useApp();
+  const { ask } = useUi();
+  const copy = useCopy();
+  const [st, setSt] = useState(null);
+  useEffect(() => { trackerStatus(ctx).then(setSt).catch(() => {}); }, [ctx, job.tracker_code]);
+  const cfg = getIntegration(store, 'tracker');
+  const first = (client.name || '').trim().split(/\s+/)[0] || 'your client';
+  const patch = (fields) => store.patch('jobs', job.id, fields);
+  const notConnected = st && !st.connected && (
+    <p className="hint">Add the tracker key in <button className="link" onClick={() => navigate('settings', null, { tab: 'connections' })}>Settings &gt; Connections</button> so the page goes online.</p>
+  );
+  if (!job.tracker_code) {
+    return (
+      <Card title="Client tracker">
+        <p>Give {first} a private page on kev-bot.me that shows where their {typeLabel(job.type).toLowerCase()} is at, from the inquiry to the review. It updates on its own as the job moves along.</p>
+        {notConnected}
+        <div className="row">
+          <Button disabled={job.stage === 'lost'} onClick={() => { startTracker(store, job.id); syncIntegrations({ force: true, only: 'tracker' }); }}>Make a tracker page</Button>
+        </div>
+      </Card>
+    );
+  }
+  const url = trackerUrl(ctx, job.tracker_code);
+  const t = trackerFor(store, job);
+  const auto = autoTrackerStep(store, job);
+  const step = t ? t.step : null;
+  const notes = job.tracker_notes || {};
+  const links = job.tracker_links || {};
+  const takeDown = async () => {
+    if (!(await ask(`Take ${first}'s tracker page down? The link stops working. You can make a new page later (with a new link).`, { danger: true, ok: 'Take it down' }))) return;
+    stopTracker(store, job.id);
+    syncIntegrations({ force: true, only: 'tracker' });
+  };
+  const sent = cfg.sent && cfg.sent[job.tracker_code];
+  return (
+    <Card title="Client tracker" actions={step ? <Pill tone={step === 'complete' ? 'good' : undefined}>{trackerStepLabel(step)}</Pill> : <Pill tone="muted">Offline</Pill>}>
+      <div className="stack">
+        <div className="row wrap">
+          <code className="tracker-link">{url}</code>
+          <Button small onClick={() => copy(url, 'Tracker link copied. Send it to ' + first + '.')}>Copy link</Button>
+          <Button small kind="ghost" onClick={() => host.openUrl(url)}>Open</Button>
+        </div>
+        {notConnected}
+        {job.stage === 'lost' && <p className="hint">This job is lost, so its page is down.</p>}
+        {cfg.lastError && st?.connected && <div className="banner banner-danger">{cfg.lastError}</div>}
+        <div className="form">
+          <Field label="Step shown" hint={job.tracker_step ? 'Set by hand' : 'From the stage, contract, payments and dates'}>
+            <Select value={job.tracker_step || ''} onChange={(v) => patch({ tracker_step: v })}
+              placeholder={`Automatic (${auto ? trackerStepLabel(auto) : 'none'})`} options={TRACKER_STEPS.map((s) => [s.id, s.label])} aria-label="Tracker step" />
+          </Field>
+          {step && step !== 'complete' && (
+            <Field label={`Note on "${trackerStepLabel(step)}"`} hint="Shown to the client under this step" wide>
+              <Input value={notes[step] || ''} onCommit={(v) => patch({ tracker_notes: { ...notes, [step]: v.trim() || undefined } })} placeholder="Optional" />
+            </Field>
+          )}
+          {TRACKER_LINK_STEPS.map((s) => (
+            <Field key={s.id} label={`${s.label} link`} hint={step === s.id ? 'The button on the current step' : null}>
+              <Input value={links[s.id] || ''} onCommit={(v) => patch({ tracker_links: { ...links, [s.id]: v.trim() || undefined } })} placeholder="https://…" />
+            </Field>
+          ))}
+        </div>
+        <p className="hint">The contract's signing link, the gallery link and your Google review link are added on their own.</p>
+        <div className="row">
+          {sent && cfg.lastSync && <span className="muted small">Updated {fmtAgo(cfg.lastSync)}</span>}
+          <Button small kind="ghost-danger" onClick={takeDown}>Take page down</Button>
+        </div>
       </div>
     </Card>
   );

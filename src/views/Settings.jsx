@@ -20,6 +20,7 @@ import { DOCUSEAL_SERVERS } from '../core/integrations/docuseal.js';
 import { DOCUMENSO_CLOUD } from '../core/integrations/documenso.js';
 import { haStatus, saveHaConfig, testHa, listHaTodoLists, disconnectHa } from '../core/integrations/homeassistant.js';
 import { geocode } from '../core/integrations/weather.js';
+import { trackerStatus, saveTrackerKey, testTracker, disconnectTracker, trackerApi } from '../core/integrations/tracker.js';
 import { getIntegration } from '../core/integrations/context.js';
 import { bytesToB64, bytesToText, fmtAgo, fmtDay } from '../core/util.js';
 
@@ -250,6 +251,7 @@ function Connections() {
       <InstagramConn />
       <ReviewsConn />
       <HaConn />
+      <TrackerConn />
       <EsignConn />
     </>
   );
@@ -459,6 +461,45 @@ function HaConn() {
             <Button onClick={() => run(async () => { await syncIntegrations({ force: true, only: 'homeassistant' }); await refresh(); }, 'Synced')}>Sync now</Button>
             {s.lastSync && <span className="muted small">Last sync {fmtAgo(s.lastSync)}</span>}
             <Button kind="ghost-danger" onClick={async () => { if (await ask('Remove the Home Assistant token from this computer? Your to-dos stay in both places; they just stop syncing here.')) { await disconnectHa(ctx); setLists(null); refresh(); } }}>Disconnect</Button>
+          </div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+function TrackerConn() {
+  const { ctx, syncIntegrations } = useApp();
+  const { run, ask } = useUi();
+  const [s, refresh] = useStatus(trackerStatus);
+  const [key, setKey] = useState('');
+  const saveTest = () => run(async () => {
+    await saveTrackerKey(ctx, key);
+    const n = await testTracker(ctx);
+    setKey('');
+    await syncIntegrations({ force: true, only: 'tracker' });
+    await refresh();
+    return n;
+  }, (n) => `The shoot tracker works (${n} page${n === 1 ? '' : 's'} online).`);
+  return (
+    <Card title={<ConnHead title="Client tracker (kev-bot.me)" s={s} extra={s?.count ? <span className="muted">{s.count} page{s.count === 1 ? '' : 's'}</span> : null} />}>
+      <div className="stack">
+        <p>Each job can have a private page at kev-bot.me/track/… that shows the client where their shoot is at. Make one from the job's "Client tracker" card; it updates on its own as the job moves along.</p>
+        {!s?.connected && <GuideLink anchor="client-tracker">How it works</GuideLink>}
+        <div className="form">
+          <Field label="Tracker key" hint={s?.hasKey ? 'Saved on this computer. Paste a new one to replace it.' : `The write key of the tracker API (${trackerApi(ctx)})`} wide>
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="off" />
+          </Field>
+        </div>
+        <div className="row">
+          <Button kind="primary" disabled={!key.trim()} onClick={saveTest}>Save &amp; test</Button>
+        </div>
+        {s?.lastError && <div className="banner banner-danger">{s.lastError}</div>}
+        {s?.connected && (
+          <div className="row">
+            <Button onClick={() => run(async () => { await syncIntegrations({ force: true, only: 'tracker' }); await refresh(); }, 'Synced')}>Sync now</Button>
+            {s.lastSync && <span className="muted small">Last sync {fmtAgo(s.lastSync)}</span>}
+            <Button kind="ghost-danger" onClick={async () => { if (await ask('Remove the tracker key from this computer? The pages stay online; they just stop updating from here.')) { await disconnectTracker(ctx); refresh(); } }}>Disconnect</Button>
           </div>
         )}
       </div>

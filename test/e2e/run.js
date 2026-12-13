@@ -216,6 +216,46 @@ try {
     assert.equal(j.stage, 'booked');
   });
 
+  await step('client tracker', async () => {
+    // on the job: make a page before the key is set up (it waits), then add the key
+    const card = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Client tracker' }) });
+    await card.locator('text=Add the tracker key').waitFor();
+    await card.locator('button:has-text("Make a tracker page")').click();
+    const url = await card.locator('code.tracker-link').innerText();
+    assert.match(url, /^https:\/\/kev-bot\.me\/track\/[a-z2-9]{10}\/$/);
+    const code = url.split('/')[4];
+    await nav('Settings');
+    await page.click('.tab:has-text("Connections")');
+    const tc = page.locator('.card', { has: page.locator('.card-head h3', { hasText: 'Client tracker' }) });
+    await tc.locator('input[type=password]').fill((await control('mock')).trackerKey);
+    await tc.locator('button:has-text("Save & test")').click();
+    await toast('The shoot tracker works');
+    await tc.locator('.pill:has-text("Connected")').waitFor();
+    let pages = await control('tracker-pages');
+    assert.deepEqual(Object.keys(pages), [code], 'the page went online');
+    assert.equal(pages[code].name, 'Nathan Park');
+    assert.equal(pages[code].shoot, 'proposal');
+    assert.equal(pages[code].date, shootDate);
+    assert.equal(pages[code].step, 'shoot', 'booked, shoot in 5 days');
+    assert.equal(pages[code].package, 'Proposal');
+    // back on the job: a note and a link reach the page
+    await nav('Pipeline');
+    await page.locator('.kcard', { hasText: 'Nathan Park' }).click();
+    await card.waitFor();
+    if (SHOTS) await card.screenshot({ path: path.join(SHOTS, 'client-tracker.png') });
+    await (await fieldInput('Note on "Shoot day"')).fill('Meet at the north lot');
+    await (await fieldInput('Questionnaire link')).fill('https://forms.example/q');
+    await (await fieldInput('Questionnaire link')).press('Tab');
+    await page.waitForFunction(async (c) => {
+      const p = await (await fetch('/__test/tracker-pages')).json();
+      return p[c] && p[c].notes.shoot === 'Meet at the north lot' && p[c].links.planning === 'https://forms.example/q';
+    }, code, { timeout: 15000 });
+    // set the step by hand
+    await (await fieldInput('Step shown')).selectOption('planning');
+    await page.waitForFunction(async (c) => (await (await fetch('/__test/tracker-pages')).json())[c].step === 'planning', code, { timeout: 15000 });
+    await (await fieldInput('Step shown')).selectOption('');
+  });
+
   await step('calendar and google sync', async () => {
     await nav('Calendar');
     await page.locator('.fc-event', { hasText: 'Nathan Park' }).first().waitFor();

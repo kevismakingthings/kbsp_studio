@@ -20,6 +20,7 @@ export const TABLES = {
     reschedule_count: 'int', delivery_due_manual: 'int',
     photos_dir: 'text', imported_at: 'text', raw_count: 'int', edit_count: 'int',
     photo_folder: 'text', photo_folder_keep: 'text', deliver_count: 'int',
+    tracker_code: 'text', tracker_step: 'text', tracker_links: 'json', tracker_notes: 'json', // the client's page on kev-bot.me
   },
   contracts: {
     job_id: 'text', template_id: 'text', data: 'json', status: 'text', pdf_path: 'text', signed_pdf_path: 'text',

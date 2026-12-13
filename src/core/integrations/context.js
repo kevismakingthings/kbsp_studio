@@ -9,6 +9,8 @@ export const DEFAULT_ENDPOINTS = {
   facebookGraph: 'https://graph.facebook.com/v27.0',
   openMeteo: 'https://api.open-meteo.com/v1/forecast',
   nominatim: 'https://nominatim.openstreetmap.org/search',
+  trackerApi: 'https://api.kev-bot.me',
+  trackerPage: 'https://kev-bot.me/track',
 };
 
 export class IntegrationError extends Error {

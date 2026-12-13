@@ -27,6 +27,7 @@ import { messagesStatus, syncInstagramMessages, unreadCount } from './core/integ
 import { reviewsStatus, syncReviews } from './core/integrations/places.js';
 import { checkAllPending } from './core/integrations/esign.js';
 import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
+import { trackerStatus, syncTracker } from './core/integrations/tracker.js';
 import { getIntegration } from './core/integrations/context.js';
 import { SyncClient } from './core/sync/client.js';
 import { useSyncStatus, syncLabel } from './views/SyncSettings.jsx';
@@ -125,6 +126,8 @@ function Shell({ host, session }) {
     await step('igmessages', messagesStatus, syncInstagramMessages, 90 * 1000);
     await step('places', reviewsStatus, syncReviews, 24 * 3600 * 1000);
     await step('homeassistant', haStatus, syncHomeAssistant, 2 * 60 * 1000);
+    // only changes are sent, so checking often is cheap (and the shoot-day step depends on the date)
+    await step('tracker', trackerStatus, syncTracker, 10 * 60 * 1000);
     if (!only || only === 'esign') await checkAllPending(ctx).catch((e) => console.warn('esign', e));
     return results;
   }, [ctx, store, toast]);
@@ -168,6 +171,17 @@ function Shell({ host, session }) {
     });
     return () => { off(); clearTimeout(t); };
   }, [ctx, store, syncIntegrations]);
+
+  // When a job (or its client, contract or payments) changes, update its tracker page a little later.
+  useEffect(() => {
+    let t;
+    const off = store.on('change', (e) => {
+      if (!e.tables || !e.tables.some((x) => ['jobs', 'clients', 'contracts', 'payments', 'packages'].includes(x))) return;
+      clearTimeout(t);
+      t = setTimeout(() => syncIntegrations({ force: true, only: 'tracker', quiet: true }), 5000);
+    });
+    return () => { off(); clearTimeout(t); };
+  }, [store, syncIntegrations]);
 
   // When to-dos change, send them to Home Assistant a few seconds later.
   useEffect(() => {

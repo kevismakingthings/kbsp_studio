@@ -38,6 +38,7 @@ export async function startMockApis() {
     docuseal: { submissions: new Map(), lastBody: null },
     documenso: { token: 'api_TESTTOKEN', envelopes: new Map(), lastPayload: null, lastFile: null, lastDistribute: null },
     ha: { token: 'HATOKEN', lists: new Map(), calls: [], seq: 100 },
+    tracker: { key: 'TRACKERKEY', pages: new Map(), calls: [] },
     places: { reviews: [{ name: 'places/X/reviews/1', rating: 5, text: { text: 'Kevin was amazing!' }, authorAttribution: { displayName: 'Nathan' }, publishTime: '2026-12-01T00:00:00Z', googleMapsUri: 'https://maps.google.com/r1' }] },
   };
   let base = '';
@@ -81,6 +82,17 @@ export async function startMockApis() {
     const raw = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readRaw(req) : Buffer.alloc(0);
     const body = raw.toString();
     try {
+      // ---------------- shoot tracker API (kev-bot.me repo, cloudflare/tracker-api) ----------------
+      if (p === '/tracker/track' || p.startsWith('/tracker/track/')) {
+        const t = state.tracker;
+        t.calls.push(`${req.method} ${p}`);
+        if (bearer(req) !== t.key) return send(res, 401, { error: 'missing or wrong key' });
+        const code = p.slice('/tracker/track/'.length);
+        if (!code && req.method === 'GET') return send(res, 200, { trackers: [...t.pages.keys()].map((c) => ({ code: c, name: t.pages.get(c).name })) });
+        if (req.method === 'PUT') { t.pages.set(code, JSON.parse(body)); return send(res, 200, { code }); }
+        if (req.method === 'DELETE') return t.pages.delete(code) ? send(res, 200, { deleted: true }) : send(res, 404, { error: 'not found' });
+        return send(res, 405, { error: 'method not allowed' });
+      }
       // ---------------- Google OAuth ----------------
       if (p === '/google/auth') {
         const code = 'code-' + crypto.randomBytes(6).toString('hex');
@@ -497,6 +509,7 @@ export async function startMockApis() {
     endpoints: {
       googleAuth: `${base}/google/auth`, googleToken: `${base}/google/token`, calendarApi: `${base}/calendar`,
       places: `${base}/places`, instagram: `${base}/ig`, facebookGraph: `${base}/fb/v27.0`, openMeteo: `${base}/weather`, nominatim: `${base}/geo`,
+      trackerApi: `${base}/tracker`, trackerPage: 'https://kev-bot.me/track',
     },
     docusealBase: `${base}/docuseal`,
     documensoBase: `${base}/documenso`,

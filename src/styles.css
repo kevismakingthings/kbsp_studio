@@ -593,3 +593,4 @@ button.update-badge { display: block; margin: 0 0 6px; font-size: 11.5px; font-w
 .sync-devices li { gap: 10px; }
 .sync-state { display: block; font-size: 12px; color: var(--muted); }
 .sync-state.bad { color: var(--danger, #b42318); }
+.tracker-link { word-break: break-all; user-select: all; }
