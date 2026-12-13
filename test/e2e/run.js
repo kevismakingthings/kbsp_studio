@@ -5,6 +5,7 @@
 //   DOCUMENSO_URL=http://localhost:3000 DOCUMENSO_TOKEN=api_... npm run test:e2e
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -242,6 +243,17 @@ try {
     assert.equal(pages[code].date, shootDate);
     assert.equal(pages[code].step, 'final_payment', 'booked, shoot in 5 days, balance unpaid');
     assert.equal(pages[code].package, 'Proposal');
+    // the deposit receipt and the signed contract went up, with the exact bytes, and the page links them
+    const sha = (rel) => crypto.createHash('sha256').update(fs.readFileSync(path.join(dataDir, rel))).digest('hex');
+    const tfiles = await control('tracker-files');
+    const [dep] = await db(`select receipt_path from payments where job_id='${jobId}' and kind='retainer'`);
+    const [sc] = await db(`select signed_pdf_path from contracts where job_id='${jobId}' and status='signed'`);
+    assert.equal(tfiles[`${code}/deposit_receipt`].sha256, sha(dep.receipt_path));
+    assert.equal(tfiles[`${code}/deposit_receipt`].type, 'application/pdf');
+    assert.equal(tfiles[`${code}/signed_contract`].sha256, sha(sc.signed_pdf_path));
+    assert.match(pages[code].docs.deposit, new RegExp(`/track/${code}/files/deposit_receipt\\?v=${sha(dep.receipt_path).slice(0, 8)}$`));
+    assert.match(pages[code].docs.contract, new RegExp(`/track/${code}/files/signed_contract\\?v=[0-9a-f]{8}$`));
+    assert.equal(pages[code].docs.final_payment, undefined, 'no balance receipt yet');
     // back on the job: a note and a link reach the page
     await nav('Pipeline');
     await page.locator('.kcard', { hasText: 'Nathan Park' }).click();
