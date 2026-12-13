@@ -4,5 +4,9 @@
   "type": "module",
   "description": "KBSP Studio sync service",
   "scripts": { "start": "node index.js" },
+  "dependencies": {
+    "jspdf": "4.2.1",
+    "sql.js": "1.17.0"
+  },
   "engines": { "node": ">=22.13" }
 }

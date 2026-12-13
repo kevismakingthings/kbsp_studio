@@ -2,10 +2,13 @@
 # Build from the repository root: docker build -f server/Dockerfile .
 FROM node:22-slim
 WORKDIR /app
+# Dependencies at /app, so server/ and src/core/ both resolve sql.js and jspdf.
+COPY server/package.json package.json
+RUN npm install --omit=dev --no-audit --no-fund
 COPY server/ server/
-COPY src/core/sync/ src/core/sync/
-COPY src/core/schema.js src/core/util.js src/core/
-RUN echo '{"type":"module","private":true}' > package.json
+COPY src/core/ src/core/
+COPY src/contract/ src/contract/
+COPY src/host/host.js src/host/host.js
 ENV KBSP_SYNC_DB=/data/sync.db PORT=8787 HOST=0.0.0.0 NODE_ENV=production
 VOLUME /data
 EXPOSE 8787

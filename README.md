@@ -496,11 +496,26 @@ The bottom of the sidebar shows when it last synced. If it says **Sync offline**
 
 The phone checks for a new version when it opens and shows a banner when there is one. Tap it to download and install the update.
 
+### Server services: reply and send from the phone
+
+KBSP Sync can also do two jobs for you with every computer closed. A small worker inside the same container sends Instagram replies and contracts that you ask for on the phone, and it checks for new Instagram messages.
+
+To turn it on, update the container (`sudo docker compose pull && sudo docker compose up -d`), then on a computer go to **Settings → Sync**. Under **Server services** there are two switches:
+
+- **Instagram replies**: the phone can reply to messages, and the server checks for new ones every couple of minutes. While it does, your computers stop checking messages themselves.
+- **E-signing**: the phone can create, check and send contracts for signature.
+
+The server password is asked when you turn a switch on. That hands your Instagram or e-signing key to the server so it can send for you. The server keeps the keys in its data volume, in `worker/secrets.json` (readable only by the server's own user), and never gives them back out: not to the computers, not to the phone. Turning a switch off removes the key. If the key on the computer changes, the section says "The server has an older key. Turn the switch off and on to update it."
+
+When a service is on, the section shows **Running on the server**. If it's off, the phone tells you which switch to turn on.
+
+Computers still send their own replies and contracts directly, exactly as before. If the server is down, or the switches are off, nothing changes on the computer. A reply or contract is never sent twice on its own: if the server can't be sure something went out, it says "May have been sent" and you check Instagram or your signing service before trying again.
+
 ### What isn't on the phone
 
 - Importing photos and the photo library.
-- Sending contracts for signature, connecting Google, Instagram or Home Assistant, and other setup in Settings: do those on the computer.
-- Replying to Instagram messages: the phone shows them, but replies are sent from the computer for now.
+- Connecting Google, Instagram or Home Assistant, turning on the server services, and other setup in Settings: do those on the computer.
+- Replying to Instagram messages and sending contracts work from the phone once the server services are on (see above). Without them, the phone shows messages and contracts, and the computer sends.
 - Reminders and notifications still come from the computer while the app is open there.
 
 ### If you lose your phone
