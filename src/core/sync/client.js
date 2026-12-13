@@ -3,7 +3,7 @@
 // device's token in the keychain ("sync-token"). Nothing here can stop the app from saving: when
 // the server is unreachable, changes wait in the outbox.
 import { Emitter, nowIso } from '../util.js';
-import { pendingChanges, markPushed, applyRemote, localState, setLocalState } from './local.js';
+import { resetForJoin, pendingChanges, markPushed, applyRemote, localState, setLocalState } from './local.js';
 
 const TOKEN = 'sync-token';
 const PAGE = 500;
@@ -96,6 +96,7 @@ export class SyncClient extends Emitter {
   async pair({ url, code, deviceName }) {
     url = cleanUrl(url);
     const r = await this.request('POST', '/pair', { url, token: null, json: { code, name: deviceName } });
+    resetForJoin(this.ctx.store);
     await this.saveConnection(url, deviceName, r);
     return this.syncOnce();
   }

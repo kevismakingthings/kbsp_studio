@@ -59,3 +59,12 @@ export function applyRemote(store, records) {
   });
   return { applied, skipped };
 }
+
+// A device that joins an existing studio with a pairing code (the phone) starts as an exact copy of
+// it: the starter packages, snippets and default settings it made on first run are dropped, not
+// sent up, so they can't duplicate the studio's or win over its real settings.
+export function resetForJoin(store) {
+  for (const t of syncTables()) store.run(`DELETE FROM ${t}`);
+  store.run('DELETE FROM sync_outbox');
+  store.scheduleSave();
+}

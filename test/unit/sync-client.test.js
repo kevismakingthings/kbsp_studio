@@ -89,13 +89,12 @@ test('clock offset is corrected', async () => {
   const s = await server();
   const desk = await device('Mac');
   await desk.client.connect({ url: s.url, password: PASSWORD, deviceName: 'Mac' });
-  const phone = await device('Pixel');
+  const phone = await pairPhone(desk, s.url);
   const TWO_H = 2 * 3600 * 1000;
-  phone.store.clock = () => Date.now() + TWO_H; // the phone's clock is 2 hours fast
-  const early = phone.store.save('clients', { name: 'Written before pairing' });
+  phone.store.clock = () => Date.now() + TWO_H; // the phone's clock is set 2 hours fast (e.g. by hand)
+  const early = phone.store.save('clients', { name: 'Written offline with the wrong clock' });
   assert.ok(Date.parse(early.updated_at) > Date.now() + TWO_H - 60000);
-  const { code } = await desk.client.newPairingCode();
-  await phone.client.pair({ url: s.url, code, deviceName: 'Pixel' });
+  await phone.client.syncOnce(); // refused (409), learns the offset, re-stamps and sends
   const later = phone.store.save('clients', { name: 'Ana' });
   assert.ok(Math.abs(Date.parse(later.updated_at) - Date.now()) < 60000, 'new stamps follow the server clock');
   await phone.client.syncOnce();
@@ -174,5 +173,22 @@ test('changes are pushed on their own after a write', async () => {
   await desk.client.disconnect();
   assert.equal(SyncClient.configured(desk.ctx), false);
   assert.equal(await desk.ctx.host.secretGet('sync-token'), null);
+  await s.srv.close();
+});
+
+test('a newly paired phone takes the studio as it is: its own starter data is not sent up', async () => {
+  const s = await server();
+  const desk = await device('Mac');
+  desk.store.setSetting('business', { ...desk.store.getSetting('business'), name: 'kev_bot shots' });
+  const before = { packages: desk.store.list('packages').length, snippets: desk.store.list('snippets').length };
+  await desk.client.connect({ url: s.url, password: PASSWORD, deviceName: 'Mac' });
+  await new Promise((r) => setTimeout(r, 20)); // the phone's starter data is newer than the desktop's
+  const phone = await pairPhone(desk, s.url);
+  assert.equal(phone.store.getSetting('business').name, 'kev_bot shots');
+  assert.equal(phone.store.list('packages').length, before.packages);
+  await desk.client.syncOnce();
+  assert.equal(desk.store.getSetting('business').name, 'kev_bot shots');
+  assert.equal(desk.store.list('packages').length, before.packages);
+  assert.equal(desk.store.list('snippets').length, before.snippets);
   await s.srv.close();
 });
