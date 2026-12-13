@@ -55,3 +55,35 @@ test('unknown command is refused', async () => {
   assert.deepEqual(await host.configGet(), { a: 1 });
   assert.equal((await host.info()).hostname, 'kbsp-sync');
 });
+
+test('a symlink out of the folder is refused', async () => {
+  const dir = tmpDir('kbsp-worker-');
+  const outside = tmpDir('kbsp-outside-');
+  fs.writeFileSync(path.join(outside, 'f.txt'), 'secret');
+  fs.symlinkSync(outside, path.join(dir, 'link'));
+  const host = workerHost(dir);
+  await assert.rejects(() => host.readText('link/f.txt'), /outside/);
+  await assert.rejects(() => host.writeText('link/new.txt', 'x'), /outside/);
+  await assert.rejects(() => host.list('link'), /outside/);
+  assert.equal(fs.existsSync(path.join(outside, 'new.txt')), false);
+});
+
+test('empty paths are refused for write, rename and remove', async () => {
+  const host = workerHost(tmpDir('kbsp-worker-'));
+  await assert.rejects(() => host.writeText('', 'x'));
+  await assert.rejects(() => host.remove(''));
+  await assert.rejects(() => host.rename('', 'a'));
+});
+
+test('a damaged secrets or config file is an error, not an empty one', async () => {
+  const dir = tmpDir('kbsp-worker-');
+  const host = workerHost(dir);
+  await host.secretSet('a', 'KEEP');
+  fs.writeFileSync(path.join(dir, 'secrets.json'), '{"a":"KEE');
+  await assert.rejects(() => host.secretSet('b', 'x'), (e) => /secrets\.json/.test(e.message) && !/KEE/.test(e.message));
+  await assert.rejects(() => host.secretGet('a'), /secrets\.json/);
+  await assert.rejects(() => host.secretDelete('a'), /secrets\.json/);
+  assert.equal(fs.readFileSync(path.join(dir, 'secrets.json'), 'utf8'), '{"a":"KEE');
+  fs.writeFileSync(path.join(dir, 'config.json'), 'nope');
+  await assert.rejects(() => host.configGet(), /config\.json/);
+});

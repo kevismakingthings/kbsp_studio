@@ -8,21 +8,44 @@ let VERSION = '';
 try { VERSION = JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || ''; } catch { /* none */ }
 
 export function workerHost(dir) {
-  const root = path.resolve(dir);
-  fs.mkdirSync(root, { recursive: true });
+  fs.mkdirSync(path.resolve(dir), { recursive: true });
+  const root = fs.realpathSync(path.resolve(dir));
+  const within = (p) => p === root || p.startsWith(root + path.sep);
 
-  const inside = (rel) => {
+  // Lexical check, then the real path of the deepest existing ancestor (so symlinks can't escape).
+  const inside = (rel, { allowRoot = true } = {}) => {
     const p = path.resolve(root, String(rel ?? ''));
-    if (p !== root && !p.startsWith(root + path.sep)) throw new Error('Path is outside the worker folder: ' + rel);
+    if (!within(p)) throw new Error('Path is outside the worker folder: ' + rel);
+    if (!allowRoot && p === root) throw new Error('A file name is needed: ' + JSON.stringify(rel));
+    let q = p;
+    while (true) {
+      try { q = fs.realpathSync(q); break; } catch (e) {
+        if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+        const up = path.dirname(q);
+        if (up === q) break;
+        q = up;
+      }
+    }
+    if (!within(q)) throw new Error('Path is outside the worker folder: ' + rel);
     return p;
   };
   const atomic = (p, buf, mode) => {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     const tmp = path.join(path.dirname(p), `.${path.basename(p)}.tmp-${process.pid}-${Date.now()}`);
-    fs.writeFileSync(tmp, buf, mode ? { mode } : undefined);
-    fs.renameSync(tmp, p);
+    try {
+      fs.writeFileSync(tmp, buf, mode ? { mode } : undefined);
+      fs.renameSync(tmp, p);
+    } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
   };
-  const readJson = (file) => { try { return JSON.parse(fs.readFileSync(path.join(root, file), 'utf8')); } catch { return {}; } };
+  // Missing file is {}; an unreadable or corrupt one throws (naming the file, never its contents).
+  const readJson = (file) => {
+    let text;
+    try { text = fs.readFileSync(path.join(root, file), 'utf8'); } catch (e) {
+      if (e.code === 'ENOENT') return {};
+      throw new Error(`Can't read ${file}: ${e.code || 'error'}`);
+    }
+    try { return JSON.parse(text); } catch { throw new Error(`${file} is damaged and can't be read`); }
+  };
   const secretsFile = path.join(root, 'secrets.json');
 
   const cmds = {
@@ -32,7 +55,7 @@ export function workerHost(dir) {
     fs_read: ({ rel }) => fs.readFileSync(inside(rel)).toString('base64'),
     fs_read_text: ({ rel }) => fs.readFileSync(inside(rel), 'utf8'),
     fs_write: ({ rel, data, atomic: a = true }) => {
-      const p = inside(rel);
+      const p = inside(rel, { allowRoot: false });
       const buf = Buffer.from(data, 'base64');
       if (a) atomic(p, buf); else { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, buf); }
     },
@@ -52,12 +75,11 @@ export function workerHost(dir) {
     },
     fs_mkdir: ({ rel }) => { fs.mkdirSync(inside(rel), { recursive: true }); },
     fs_remove: ({ rel }) => {
-      const p = inside(rel);
-      if (p === root) throw new Error('Refusing to remove the worker folder');
+      const p = inside(rel, { allowRoot: false });
       fs.rmSync(p, { recursive: true, force: true });
     },
     fs_rename: ({ from, to }) => {
-      const f = inside(from), t = inside(to);
+      const f = inside(from, { allowRoot: false }), t = inside(to, { allowRoot: false });
       fs.mkdirSync(path.dirname(t), { recursive: true });
       fs.renameSync(f, t);
     },
