@@ -193,15 +193,24 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
     if (!cur || cur.status !== 'sending') return true; // changed elsewhere meanwhile: leave it
     markHandled(req.id);
     await store.flush().catch((e) => console.error('KBSP Sync worker: saving the database:', message(e)));
+    let result;
     try {
-      const result = await send(cur);
-      finish(req.id, 'sent', { result, error: null });
+      result = await send(cur);
     } catch (e) {
       if (e && e.reconnect) setRunState(name, { lastError: message(e) });
       // no answer from the service (it may have acted on the request), or an error after it took
       // it: never "not sent"
       if (e && (e.noResponse || e.afterSend)) finish(req.id, 'unknown', { error: mayHaveSent(serviceLabel(cur)) });
       else finish(req.id, 'failed', { error: message(e) });
+      return true;
+    }
+    // it went out: a failure to record that is never "not sent" (left "sending", a restart makes
+    // it "may have been sent"; it's on the handled list, so it isn't sent again meanwhile)
+    try {
+      finish(req.id, 'sent', { result, error: null });
+    } catch (e) {
+      console.error('KBSP Sync worker: request', req.id, 'went out but could not be marked sent:', message(e));
+      try { finish(req.id, 'unknown', { error: mayHaveSent(serviceLabel(cur)) }); } catch { /* restart handles it */ }
     }
     return true;
   }

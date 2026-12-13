@@ -7,7 +7,7 @@
 //   GET  /envelope/item/{itemId}/download?version=signed   the signed PDF
 //   GET  /envelope/{id}/audit-log/download                 the audit log PDF
 // The API token goes in the Authorization header as is (no "Bearer"). The shared flow is in esign.js.
-import { IntegrationError, apiError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, apiError, getIntegration, setIntegration } from './context.js';
 import { KBContract } from '../../contract/contract-layout.js';
 
 const KEY = 'documenso_api_token';
@@ -110,12 +110,15 @@ export const documenso = {
     });
     if (!created || !created.id) throw new IntegrationError('Documenso did not return the new document.');
     const sent = await call(ctx, 'POST', '/envelope/distribute', { json: { envelopeId: created.id, meta: { distributionMethod: meta.distributionMethod } } });
-    const recips = sent.recipients || [];
-    const client = signers[signers.length - 1];
-    const match = (s) => recips.find((r) => same(r.name, s.name) && same(r.email, s.email));
-    const clientR = match(client) || clientRecipient(recips.map((r) => ({ ...r, role: r.role || 'SIGNER' })));
-    const owner = sequential ? match(signers[0]) || recips.find((r) => r !== clientR) : null;
-    return { id: created.id, link: clientR?.signingUrl || null, ownerLink: owner?.signingUrl || null };
+    // it went out: an answer that can't be read is never "not sent"
+    try {
+      const recips = sent.recipients || [];
+      const client = signers[signers.length - 1];
+      const match = (s) => recips.find((r) => same(r.name, s.name) && same(r.email, s.email));
+      const clientR = match(client) || clientRecipient(recips.map((r) => ({ ...r, role: r.role || 'SIGNER' })));
+      const owner = sequential ? match(signers[0]) || recips.find((r) => r !== clientR) : null;
+      return { id: created.id, link: clientR?.signingUrl || null, ownerLink: owner?.signingUrl || null };
+    } catch (e) { throw afterSend(e); }
   },
 
   async fetch(ctx, id, { download }) {

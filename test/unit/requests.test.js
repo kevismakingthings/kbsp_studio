@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Store } from '../../src/core/store.js';
 import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
 import { setLocalState, pendingChanges, markPushed } from '../../src/core/sync/local.js';
-import { queueRequest, requestView, pendingReplies, latestRequest, hasWaitingRequests } from '../../src/core/requests.js';
+import { queueRequest, requestView, pendingReplies, latestRequest, hasWaitingRequests, phoneContractSend } from '../../src/core/requests.js';
 import { serverServices, serverRuns, serverChecksDms, serverTakesReplies, fingerprint, SERVER_SERVICES, SERVICE_LABELS } from '../../src/core/services.js';
 
 async function openStore() {
@@ -145,4 +145,33 @@ test('fingerprint is stable and order-independent', async () => {
   assert.match(a, /^[0-9a-f]{12}$/);
   assert.equal(a, await fingerprint({ user: 'u', token: 't' }));
   assert.notEqual(a, await fingerprint({ token: 't2', user: 'u' }));
+});
+
+test('phoneContractSend: the computer waits for a phone send, and is warned when it may have gone', async () => {
+  const store = await openStore();
+  const contract = { id: 'c1', status: 'draft' };
+  const now = Date.parse(store.stamp());
+  const opts = (mins) => ({ now: now + mins * 60000, label: 'Documenso' });
+  const warn = 'May have been sent: check Documenso before trying again.';
+  assert.deepEqual(phoneContractSend(store, contract, opts(0)), { busy: false, warning: null }, 'no phone send');
+
+  const r = queueRequest(store, 'esign_send', { contract_id: 'c1', email: 'a@b.co', send_email: true });
+  assert.deepEqual(phoneContractSend(store, contract, opts(1)), { busy: true, warning: null }, 'queued: wait');
+  assert.deepEqual(phoneContractSend(store, contract, opts(11)), { busy: false, warning: null }, 'queued a long time: nothing went out yet, the server would refuse a sent contract');
+
+  store.patch('service_requests', r.id, { status: 'sending' });
+  assert.deepEqual(phoneContractSend(store, contract, opts(1)), { busy: true, warning: null }, 'sending: wait');
+  assert.deepEqual(phoneContractSend(store, contract, opts(11)), { busy: false, warning: warn }, 'stuck sending: may have gone');
+
+  store.patch('service_requests', r.id, { status: 'unknown', error: warn });
+  assert.deepEqual(phoneContractSend(store, contract, opts(1)), { busy: false, warning: warn });
+
+  store.patch('service_requests', r.id, { status: 'failed', error: 'x' });
+  assert.deepEqual(phoneContractSend(store, contract, opts(1)), { busy: false, warning: null });
+
+  store.patch('service_requests', r.id, { status: 'sent' });
+  assert.deepEqual(phoneContractSend(store, contract, opts(30)), { busy: true, warning: null }, 'sent, the contract not updated here yet');
+
+  store.patch('service_requests', r.id, { status: 'sending' });
+  assert.deepEqual(phoneContractSend(store, { id: 'c1', status: 'sent' }, opts(11)), { busy: false, warning: null }, 'no longer a draft: nothing to warn about');
 });

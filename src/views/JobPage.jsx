@@ -9,10 +9,11 @@ import { saveReceipt } from '../core/receipt.js';
 import { jobFolder } from '../core/datafolder.js';
 import { getBusiness, getPrefs } from '../core/seed.js';
 import { geocode } from '../core/integrations/weather.js';
-import { esignStatus, sendForSignature, checkSignature } from '../core/integrations/esign.js';
+import { esignStatus, sendForSignature, checkSignature, ESIGN_PROVIDERS, esignProvider } from '../core/integrations/esign.js';
 import { reviewLink } from '../core/integrations/places.js';
 import { getIntegration } from '../core/integrations/context.js';
-import { latestRequest } from '../core/requests.js';
+import { phoneContractSend } from '../core/requests.js';
+import { serverServices } from '../core/services.js';
 import {
   TRACKER_STEPS, TRACKER_LINK_STEPS, autoTrackerStep, trackerStepLabel, trackerFor, trackerUrl, trackerStatus, startTracker, stopTracker,
 } from '../core/integrations/tracker.js';
@@ -146,13 +147,9 @@ function ContractCard({ job, client }) {
     );
   }
   const statusLabel = (CONTRACT_STATUSES.find((s) => s[0] === c.status) || [0, c.status])[1];
-  // a send asked for on the phone, through the sync server: never a second one from here meanwhile
-  // (one left waiting over 10 minutes, a server that stopped, doesn't block this for good: if the
-  // server comes back, it doesn't send a contract that is no longer a draft)
-  const phoneSend = latestRequest(store, 'esign_send', { contract_id: c.id });
-  const fromPhone = !!phoneSend && (phoneSend.status === 'queued' || phoneSend.status === 'sending')
-    && Date.parse(store.stamp()) - Date.parse(phoneSend.updated_at) < 10 * 60000;
-  const phoneUnsure = !!phoneSend && phoneSend.status === 'unknown' && c.status === 'draft' ? phoneSend.error : null;
+  // a send asked for on the phone, through the sync server: never a second one from here meanwhile,
+  // and a warning when it may have gone out
+  const { busy: fromPhone, warning: phoneUnsure } = phoneContractSend(store, c, { now: Date.parse(store.stamp()), label: serverEsignLabel(store) });
   const esign = c.esign_provider ? { completed: 'signed online', opened: 'opened by client', declined: 'declined', cancelled: 'cancelled', sent: 'waiting for client' }[c.esign_status] || c.esign_status : null;
 
   return (
@@ -488,4 +485,10 @@ function FilesCard({ job, client }) {
       </ul>
     </Card>
   );
+}
+
+// the e-signing service the server sends with (handed over from a computer), else this computer's
+function serverEsignLabel(store) {
+  const id = serverServices(store).esign?.provider;
+  return (ESIGN_PROVIDERS.find((p) => p.id === id) || esignProvider(store)).label;
 }

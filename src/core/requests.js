@@ -53,3 +53,21 @@ export function hasWaitingRequests(store, deviceId, now = Date.now()) {
   return store.list('service_requests', { where: { device: deviceId, status: ['queued', 'sending'] } })
     .some((r) => now - Date.parse(r.created_at) < WAIT_MS);
 }
+
+// A contract send asked for on the phone, as the computer's Send button sees it. While the server
+// is on it (queued or sending, for up to 10 minutes) the computer waits. A send stuck "sending"
+// longer, or one the server can't vouch for, may have gone out: the computer may send, with a
+// warning. One left "queued" that long hasn't gone out, and the server never sends a contract that
+// is no longer a draft, so it doesn't block.
+export function phoneContractSend(store, contract, { now = Date.now(), label } = {}) {
+  const none = { busy: false, warning: null };
+  const req = contract && latestRequest(store, 'esign_send', { contract_id: contract.id });
+  if (!req || contract.status !== 'draft') return none;
+  const fresh = now - Date.parse(req.updated_at) < 10 * 60000;
+  const maybe = `May have been sent: check ${label} before trying again.`;
+  if (req.status === 'queued') return fresh ? { busy: true, warning: null } : none;
+  if (req.status === 'sending') return fresh ? { busy: true, warning: null } : { busy: false, warning: maybe };
+  if (req.status === 'unknown') return { busy: false, warning: req.error || maybe };
+  if (req.status === 'sent') return { busy: true, warning: null }; // the contract's own update is on its way
+  return none;
+}

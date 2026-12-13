@@ -2,7 +2,7 @@
 // Sends the contract as a one-off PDF with POST /submissions/pdf, which is part of DocuSeal's
 // Pro API: the free open-source edition only sends from templates made in its web UI.
 // The shared flow is in esign.js.
-import { IntegrationError, apiError, getIntegration, setIntegration } from './context.js';
+import { IntegrationError, afterSend, apiError, getIntegration, setIntegration } from './context.js';
 import { bytesToB64 } from '../util.js';
 import { KBContract } from '../../contract/contract-layout.js';
 
@@ -62,13 +62,16 @@ export const docuseal = {
     };
     if (message) body.message = message;
     const res = await call(ctx, 'POST', '/submissions/pdf', body);
-    const subs = res.submitters || [];
-    const linkOf = (s) => s && (s.embed_src || (s.slug ? `${baseUrl(ctx).replace('://api.', '://').replace(/\/api$/, '')}/s/${s.slug}` : null));
-    return {
-      id: res.id,
-      link: linkOf(subs.find((s) => s.role === 'Client') || subs[0]),
-      ownerLink: linkOf(subs.find((s) => s.role === 'Photographer')),
-    };
+    // it went out: an answer that can't be read is never "not sent"
+    try {
+      const subs = res.submitters || [];
+      const linkOf = (s) => s && (s.embed_src || (s.slug ? `${baseUrl(ctx).replace('://api.', '://').replace(/\/api$/, '')}/s/${s.slug}` : null));
+      return {
+        id: res.id,
+        link: linkOf(subs.find((s) => s.role === 'Client') || subs[0]),
+        ownerLink: linkOf(subs.find((s) => s.role === 'Photographer')),
+      };
+    } catch (e) { throw afterSend(e); }
   },
 
   async fetch(ctx, id, { download }) {

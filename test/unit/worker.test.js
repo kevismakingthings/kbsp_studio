@@ -474,6 +474,55 @@ test('a server in UTC uses the time zone the computer handed over', async () => 
   assert.deepEqual(r.restart, { tz: 'America/Los_Angeles', zone: 'America/Los_Angeles', date: '2026-12-13' });
 });
 
+test('a contract the service took but whose answer can\'t be read is "may have been sent"', async () => {
+  const s = await studio();
+  const c = await withContract(s);
+  await handOver(s, 'esign');
+  await s.worker.start(s.url);
+  const { host } = s.worker.ctx;
+  const realHttp = host.http;
+  // distribute goes through, then the answer is garbled (a proxy's error page, say)
+  host.http = async (req) => {
+    const r = await realHttp(req);
+    if (req.method === 'POST' && /\/envelope\/distribute$/.test(req.url)) return { ...r, text: '<html>', json: () => null };
+    return r;
+  };
+  await s.phone.client.syncOnce();
+  const req = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.deepEqual([r.status, r.error], ['unknown', 'May have been sent: check Documenso before trying again.']);
+  await s.done();
+});
+
+test('a send whose "sent" mark can\'t be written is never "not sent"', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const { store } = s.worker.ctx;
+  const realPatch = store.patch.bind(store);
+  let broke = false;
+  store.patch = (table, id, fields) => {
+    if (table === 'service_requests' && fields && fields.status === 'sent') { broke = true; throw new Error('disk full'); }
+    return realPatch(table, id, fields);
+  };
+  await s.phone.client.syncOnce();
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Went out' });
+  await s.phone.client.syncOnce();
+  const logged = console.error;
+  console.error = () => {};
+  try { await s.worker.tick(); } finally { console.error = logged; }
+  await s.phone.client.syncOnce();
+  assert.ok(broke, 'the sent mark was attempted');
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.notEqual(r.status, 'failed');
+  assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Went out']);
+  await s.done();
+});
+
 test('a send that went out but whose bookkeeping fails is "may have been sent", never "not sent"', async () => {
   const s = await studio();
   const th = await withThread(s);

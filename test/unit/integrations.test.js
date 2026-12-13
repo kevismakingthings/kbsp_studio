@@ -604,3 +604,20 @@ test('serverKeyStale: e-signing on another service or address than this computer
   publish({ provider: 'documenso', baseUrl: mock.documensoBase });
   assert.equal(await serverKeyStale(ctx, 'esign'), false);
 });
+
+test('DocuSeal: a send it took whose answer can\'t be read is flagged as after the send', async () => {
+  const { docuseal } = await import('../../src/core/integrations/docuseal.js');
+  const ctx = {
+    store: { getSetting: () => null, get: () => null },
+    host: {
+      secretGet: async () => 'key',
+      http: async () => ({ status: 200, ok: true, text: '<html>', json: () => null }),
+    },
+    pinned: { esign: { provider: 'docuseal', baseUrl: 'https://docuseal.test' } },
+  };
+  const signers = [{ role: 'Client', name: 'Nathan', email: 'n@example.com', sendEmail: true, signature: { page: 0, x: 1, y: 1, w: 1, h: 1 }, date: { page: 0, x: 1, y: 1, w: 1, h: 1 } }];
+  await assert.rejects(
+    docuseal.create(ctx, { title: 'T', bytes: new Uint8Array([37, 80, 68, 70]), signers, sendEmail: true, contractId: 'c1' }),
+    (e) => e.afterSend === true,
+  );
+});
