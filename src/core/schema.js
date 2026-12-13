@@ -25,8 +25,10 @@ export const TABLES = {
   contracts: {
     job_id: 'text', template_id: 'text', data: 'json', status: 'text', pdf_path: 'text', signed_pdf_path: 'text',
     sent_at: 'text', signed_at: 'text', esign_provider: 'text', esign_id: 'text', esign_status: 'text',
-    esign_link: 'text', esign_checked_at: 'text',
+    esign_link: 'text', esign_checked_at: 'text', sent_copy_on_server: 'int',
   },
+  // Phone actions: a request made on one device and carried out by the sync server's worker.
+  service_requests: { kind: 'text', payload: 'json', status: 'text', error: 'text', result: 'json', device: 'text', done_at: 'text' },
   templates: { name: 'text', body: 'json', builtin: 'int', sort: 'int' },
   packages: {
     name: 'text', type: 'text', description: 'text', amount_text: 'text', price: 'real', active: 'int', sort: 'int',
