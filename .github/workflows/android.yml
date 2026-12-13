@@ -19,6 +19,10 @@ on:
       version: { type: string, required: true }
       notes: { type: string, required: false, default: '' }
 
+# Adding the signed APK to a release needs write access when the workflow is run by hand.
+permissions:
+  contents: write
+
 jobs:
   android:
     runs-on: ubuntu-22.04
