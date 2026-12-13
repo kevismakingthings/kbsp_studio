@@ -5,6 +5,9 @@
 // whole, is the safest shape for Dropbox / Syncthing / Google Drive style folder sync.
 import { TABLES, INDEXES, SCHEMA_VERSION } from './schema.js';
 import { Emitter, newId, nowIso } from './util.js';
+import { syncTables } from './sync/merge.js';
+
+const SYNCED = new Set(syncTables());
 
 export const DB_FILE = 'studio.db';
 
@@ -52,7 +55,7 @@ export class Store extends Emitter {
     }
     for (const ix of INDEXES) this.db.run(ix);
     if (this.getSetting('schema_version') !== SCHEMA_VERSION) {
-      this.setSetting('schema_version', SCHEMA_VERSION, { silent: true });
+      this.setSetting('schema_version', SCHEMA_VERSION, { silent: true, fromSync: true }); // each device's own
     }
   }
 
@@ -116,7 +119,7 @@ export class Store extends Emitter {
   }
 
   // Insert or update. Unknown keys are ignored. Returns the saved row.
-  save(table, row, { silent = false } = {}) {
+  save(table, row, { silent = false, fromSync = false } = {}) {
     this.checkTable(table);
     this.assertWritable();
     const cols = TABLES[table];
@@ -145,6 +148,7 @@ export class Store extends Emitter {
     } else {
       this.run(`INSERT INTO ${table} (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`, keys.map((k) => data[k]));
     }
+    if (!fromSync) this.queueSync(table, id, data.updated_at);
     this.changed(table, id, existing ? 'update' : 'insert', silent);
     return this.get(table, id);
   }
@@ -156,16 +160,23 @@ export class Store extends Emitter {
     return this.save(table, { ...cur, ...fields, id }, opts);
   }
 
-  remove(table, id, { silent = false } = {}) {
+  remove(table, id, { silent = false, fromSync = false } = {}) {
     this.checkTable(table);
     this.assertWritable();
     this.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
+    if (!fromSync) this.queueSync(table, id, nowIso());
     if (table !== 'tombstones' && table !== 'notifications_sent') {
       const now = nowIso();
       this.run('INSERT OR REPLACE INTO tombstones (id, created_at, updated_at, table_name, entity_id, at) VALUES (?,?,?,?,?,?)',
         [`${table}:${id}`, now, now, table, id, now]);
     }
     this.changed(table, id, 'delete', silent);
+  }
+
+  // Remember a change for the sync server (see src/core/sync/local.js).
+  queueSync(table, id, at) {
+    if (!SYNCED.has(table)) return;
+    this.run('INSERT OR REPLACE INTO sync_outbox (id, created_at, updated_at, table_name, entity_id, at) VALUES (?,?,?,?,?,?)', [`${table}:${id}`, at, at, table, id, at]);
   }
 
   // Several writes, one change notification, one save, all-or-nothing.

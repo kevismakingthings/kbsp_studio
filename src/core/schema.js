@@ -67,6 +67,8 @@ export const TABLES = {
   gcal_links: { entity: 'text', google_event_id: 'text', etag: 'text', local_hash: 'text', synced_at: 'text' },
   tombstones: { table_name: 'text', entity_id: 'text', at: 'text' },
   notifications_sent: { at: 'text' },
+  sync_outbox: { table_name: 'text', entity_id: 'text', at: 'text' }, // this device's changes not yet sent to the sync server
+  sync_local: { value: 'json' }, // this device's sync state (never synced)
   settings: { value: 'json' },
 };
 
