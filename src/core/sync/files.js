@@ -3,6 +3,8 @@
 // name the computer would have used, and clears the flag so the server can let its copy go.
 import { jobFolder, writeDoc } from '../datafolder.js';
 
+const warned = new Set(); // contracts already logged as waiting for their job or client, this run
+
 // Never throws: a copy that can't be fetched or saved now is tried again next time.
 export async function fetchSentCopies(ctx, sync) {
   const { store, host } = ctx;
@@ -14,9 +16,8 @@ export async function fetchSentCopies(ctx, sync) {
         const client = job && store.get('clients', job.client_id);
         return client ? jobFolder(client, job) : null;
       };
-      if (!where()) { // nowhere to put it: let the server drop its copy instead of asking forever
-        console.warn('Sent contract not saved: its job or client was deleted:', c.id);
-        store.patch('contracts', c.id, { sent_copy_on_server: 0 });
+      if (!where()) { // its job or client isn't here (yet): the copy waits on the server until they arrive
+        if (!warned.has(c.id)) { warned.add(c.id); console.warn('Sent contract waiting: its job or client is not on this computer:', c.id); }
         continue;
       }
       const file = await sync.fetchFile(`/files/contracts/${encodeURIComponent(c.id)}`);

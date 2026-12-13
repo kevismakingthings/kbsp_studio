@@ -381,12 +381,16 @@ test('fetchSentCopies does nothing without a flag', async () => {
   assert.ok(!done.sent_copy_on_server);
   assert.match(done.pdf_path, /^Clients\/Ana\/.+\/Ana – Contract\.pdf$/);
   assert.deepEqual(new Uint8Array(fs.readFileSync(path.join(desk.dataDir, done.pdf_path))), bytes);
-  // its job was deleted: nowhere to save it, so the flag is cleared (once) and the server is not asked
+  // its job isn't on this computer: skipped, the flag stays so the copy is fetched once the job arrives
   const orphanJob = store.save('jobs', { client_id: store.list('clients')[0].id, type: 'proposal', stage: 'quoted' });
   const orphan = store.save('contracts', { job_id: orphanJob.id, pdf_path: null, sent_copy_on_server: 1 });
   store.remove('jobs', orphanJob.id);
   calls.length = 0;
   assert.equal(await fetchSentCopies(desk.ctx, fake(() => ({ bytes, fileName: 'x.pdf' }))), 2, 'the two left waiting are saved this time');
   assert.deepEqual(calls.sort(), [gone.id, broken.id].map((id) => `/files/contracts/${id}`).sort(), 'the orphan is not asked for');
-  assert.ok(!store.get('contracts', orphan.id).sent_copy_on_server);
+  assert.equal(store.get('contracts', orphan.id).sent_copy_on_server, 1);
+  calls.length = 0;
+  assert.equal(await fetchSentCopies(desk.ctx, fake(() => ({ bytes, fileName: 'x.pdf' }))), 0, 'and again: no throw, nothing fetched');
+  assert.deepEqual(calls, []);
+  assert.equal(store.get('contracts', orphan.id).sent_copy_on_server, 1);
 });
