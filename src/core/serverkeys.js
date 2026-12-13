@@ -36,15 +36,21 @@ export async function localFingerprint(ctx, name) {
   }
 }
 
-// The server holds a different key than this computer: "Turn the switch off and on to update it."
+const sameSite = (a, b) => String(a || '').trim().replace(/\/+$/, '').toLowerCase() === String(b || '').trim().replace(/\/+$/, '').toLowerCase();
+
+// The server holds a different key than this computer (for e-signing, or another service or
+// address): "Turn the switch off and on to update it."
 // IG tokens are left out: each side refreshes its own copy, so they drift apart on purpose.
 export async function serverKeyStale(ctx, name) {
-  const theirs = (serverServices(ctx.store)[name] || {}).fingerprint;
+  const svc = serverServices(ctx.store)[name] || {};
+  const theirs = svc.fingerprint;
   if (!theirs) return false;
   if (name === 'instagram') {
     const t = await ctx.host.secretJSON(IG_TOKEN);
     if (t && tokenKind(t.access_token) === 'instagram') return false;
   }
-  const mine = await localFingerprint(ctx, name);
-  return !!mine && mine !== theirs;
+  let mine;
+  try { mine = await serviceSecrets(ctx, name); } catch { return false; } // not connected here
+  if (name === 'esign' && svc.provider && (svc.provider !== mine.settings.provider || !sameSite(svc.baseUrl, mine.settings.baseUrl))) return true;
+  return (await fingerprint(mine.secrets)) !== theirs;
 }

@@ -449,6 +449,24 @@ test('pinned address wins over synced settings', async () => {
   assert.match(sent.id, /^envelope_/);
 });
 
+test('DocuSeal: pinned address wins over synced settings', async () => {
+  const { ctx, job } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  setEsignProvider(ctx.store, 'docuseal');
+  await docuseal.saveConfig(ctx, { apiKey: 'DSKEY', baseUrl: 'http://127.0.0.1:9' });
+  mock.state.docuseal.lastBody = null;
+  await assert.rejects(sendForSignature(ctx, c.id, { email: 'nathan@example.com' }));
+  assert.equal(mock.state.docuseal.lastBody, null);
+  // the synced settings even name the other service: the pinned one is used
+  setEsignProvider(ctx.store, 'documenso');
+  const pinned = { ...ctx, pinned: { esign: { provider: 'docuseal', baseUrl: mock.docusealBase } } };
+  const sent = await sendForSignature(pinned, c.id, { email: 'nathan@example.com' });
+  assert.equal(sent.provider, 'docuseal');
+  assert.ok(mock.state.docuseal.lastBody, 'DocuSeal got it at the pinned address');
+  assert.equal(ctx.store.get('contracts', c.id).esign_provider, 'docuseal');
+});
+
 test('keepSentCopy receives the exact bytes and nothing is written to the data folder', async () => {
   const { ctx, job, dir } = await signatureSetup();
   ctx.store.patch('jobs', job.id, { stage: 'quoted' });
@@ -563,4 +581,26 @@ test('notifyNewMessages: the first run on a computer with no messages yet shows 
   store.save('ig_messages', { thread_id: th.id, external_id: 'm1', from_me: 0, text: 'Last week', attachments: [], sent_at: '2026-12-06T18:00:00.000Z' });
   assert.deepEqual(await notifyNewMessages(ctx), { notified: 0 });
   assert.equal(host.commands.notifications.length, 0);
+});
+
+test('serverKeyStale: e-signing on another service or address than this computer is stale too', async () => {
+  const { ctx } = await setup();
+  const { store } = ctx;
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  const fp = await localFingerprint(ctx, 'esign');
+  const publish = (svc) => store.setSetting('server.services', { esign: { on: true, fingerprint: fp, ...svc } });
+  publish({ provider: 'documenso', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  publish({ provider: 'documenso', baseUrl: 'https://old-sign.example.com' });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true, 'the address changed here');
+  publish({ provider: 'docuseal', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true, 'another service');
+  // the same key and address: not stale
+  await documenso.saveConfig(ctx, { baseUrl: 'https://old-sign.example.com/' });
+  publish({ provider: 'documenso', baseUrl: 'https://old-sign.example.com' });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  // not connected here: nothing to compare
+  await documenso.disconnect(ctx);
+  publish({ provider: 'documenso', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
 });

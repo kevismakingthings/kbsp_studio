@@ -4,7 +4,7 @@ import { Store } from '../../src/core/store.js';
 import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
 import { setLocalState, pendingChanges, markPushed } from '../../src/core/sync/local.js';
 import { queueRequest, requestView, pendingReplies, latestRequest, hasWaitingRequests } from '../../src/core/requests.js';
-import { serverServices, serverRuns, serverChecksDms, fingerprint, SERVER_SERVICES, SERVICE_LABELS } from '../../src/core/services.js';
+import { serverServices, serverRuns, serverChecksDms, serverTakesReplies, fingerprint, SERVER_SERVICES, SERVICE_LABELS } from '../../src/core/services.js';
 
 async function openStore() {
   const host = nodeHost();
@@ -45,6 +45,26 @@ test('pendingReplies hides sent and retried', async () => {
   store.save('service_requests', { kind: 'ig_reply', status: 'queued', payload: { thread_id: 'other', text: 'd' } });
   store.save('service_requests', { kind: 'esign_send', status: 'queued', payload: { thread_id: 't' } });
   assert.deepEqual(pendingReplies(store, 't').map((r) => r.id), [c.id]);
+});
+
+test('pendingReplies hides a reply that did not go out once a newer one was sent in the thread', async () => {
+  const store = await openStore();
+  const at = (s) => `2026-12-01T00:00:${String(s).padStart(2, '0')}.000Z`;
+  const failed = store.save('service_requests', { kind: 'ig_reply', status: 'failed', payload: { thread_id: 't', text: 'a' }, created_at: at(10) });
+  const unknown = store.save('service_requests', { kind: 'ig_reply', status: 'unknown', payload: { thread_id: 't', text: 'b' }, created_at: at(20) });
+  const queued = store.save('service_requests', { kind: 'ig_reply', status: 'queued', payload: { thread_id: 't', text: 'c' }, created_at: at(5) });
+  const elsewhere = store.save('service_requests', { kind: 'ig_reply', status: 'failed', payload: { thread_id: 'other', text: 'd' }, created_at: at(1) });
+  // their message, an older reply of mine, and a reply in another thread change nothing
+  store.save('ig_messages', { thread_id: 't', from_me: 0, text: 'hi', sent_at: at(30) });
+  store.save('ig_messages', { thread_id: 't', from_me: 1, text: 'old', sent_at: at(9) });
+  store.save('ig_messages', { thread_id: 'x', from_me: 1, text: 'there', sent_at: at(40) });
+  assert.deepEqual(pendingReplies(store, 't').map((r) => r.id), [queued.id, failed.id, unknown.id]);
+  // a reply sent after the failed one (from Instagram, a computer or the phone): it goes
+  store.save('ig_messages', { thread_id: 't', from_me: 1, text: 'later', sent_at: at(15) });
+  assert.deepEqual(pendingReplies(store, 't').map((r) => r.id), [queued.id, unknown.id], 'queued ones stay');
+  store.save('ig_messages', { thread_id: 't', from_me: 1, text: 'b', sent_at: at(21) });
+  assert.deepEqual(pendingReplies(store, 't').map((r) => r.id), [queued.id]);
+  assert.deepEqual(pendingReplies(store, 'other').map((r) => r.id), [elsewhere.id]);
 });
 
 test('latestRequest matches payload', async () => {
@@ -97,6 +117,27 @@ test('serverChecksDms: a checkedAt far in the future is stale', async () => {
   assert.equal(serverChecksDms(store, now), false);
   store.setSetting('server.services', { instagram: { on: true, checkedAt: 'not a date' } });
   assert.equal(serverChecksDms(store, now), false);
+});
+
+test('serverTakesReplies: the phone replies through the server only while its worker checks lately', async () => {
+  const store = await openStore();
+  const now = Date.parse('2026-12-10T12:00:00.000Z');
+  const set = (ig) => store.setSetting('server.services', { instagram: ig });
+  assert.equal(serverTakesReplies(store, now), false);
+  set({ on: true, checkedAt: new Date(now - 9 * 60000).toISOString() });
+  assert.equal(serverTakesReplies(store, now), true);
+  // the worker stopped: the switch is still on, but nothing would send
+  set({ on: true, checkedAt: new Date(now - 11 * 60000).toISOString() });
+  assert.equal(serverRuns(store, 'instagram'), true);
+  assert.equal(serverTakesReplies(store, now), false);
+  set({ on: true, checkedAt: null });
+  assert.equal(serverTakesReplies(store, now), false);
+  set({ on: true, checkedAt: new Date(now + 11 * 60000).toISOString() });
+  assert.equal(serverTakesReplies(store, now), false, 'a clock far ahead');
+  set({ on: true, checkedAt: new Date(now + 9 * 60000).toISOString() });
+  assert.equal(serverTakesReplies(store, now), true, 'a little ahead');
+  set({ on: false, checkedAt: new Date(now).toISOString() });
+  assert.equal(serverTakesReplies(store, now), false);
 });
 
 test('fingerprint is stable and order-independent', async () => {

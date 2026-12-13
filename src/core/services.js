@@ -22,6 +22,12 @@ export function serverChecksDms(store, now = Date.now()) {
   return age < FRESH_MS && age > -FRESH_MS;
 }
 
+// The phone can queue a reply: the server's Instagram switch is on and its worker checked DMs
+// lately (by the same rule), so a stopped worker doesn't leave replies "Sending…" for good.
+export function serverTakesReplies(store, now = Date.now()) {
+  return serverChecksDms(store, now);
+}
+
 function sorted(v) {
   if (Array.isArray(v)) return v.map(sorted);
   if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])]));

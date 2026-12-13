@@ -27,12 +27,16 @@ export function requestView(store, req) {
 
 const byCreated = (a, b) => (a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : a.updated_at < b.updated_at ? -1 : a.updated_at > b.updated_at ? 1 : 0);
 
-// Replies for a thread that haven't gone out and haven't been retried, oldest first.
+// Replies for a thread that haven't gone out and haven't been retried, oldest first. One that
+// failed (or may have gone out) is dropped once a reply was sent in the thread after it.
 export function pendingReplies(store, threadId) {
   const all = store.list('service_requests', { where: { kind: 'ig_reply' } });
   const retried = new Set(all.map((r) => r.payload && r.payload.retry_of).filter(Boolean));
+  const lastMine = store.list('ig_messages', { where: { thread_id: threadId, from_me: 1 } })
+    .map((m) => m.sent_at || m.created_at || '').sort().pop() || '';
+  const settled = (r) => (r.status === 'failed' || r.status === 'unknown') && lastMine > (r.created_at || '');
   return all
-    .filter((r) => r.payload && r.payload.thread_id === threadId && r.status !== 'sent' && !retried.has(r.id))
+    .filter((r) => r.payload && r.payload.thread_id === threadId && r.status !== 'sent' && !retried.has(r.id) && !settled(r))
     .sort(byCreated);
 }
 

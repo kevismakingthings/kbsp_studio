@@ -8,7 +8,7 @@ import { Empty, cx, useUi } from '../components/ui.jsx';
 import { threadName, isUnread, markRead, partLabel, replyWindow, utf8Bytes, MAX_TEXT_BYTES } from '../core/integrations/igmessages.js';
 import { fmtAgo, fillTemplate } from '../core/util.js';
 import { queueRequest, pendingReplies, requestView } from '../core/requests.js';
-import { serverRuns } from '../core/services.js';
+import { serverRuns, serverTakesReplies } from '../core/services.js';
 import { snippetContext } from '../views/common.jsx';
 
 export function Messages() {
@@ -57,7 +57,8 @@ export function Thread({ id }) {
   const sctx = useMemo(() => snippetContext(store, job, client), [store, job, client]);
   if (!th) return <div className="m-page"><Empty>This conversation is gone.</Empty></div>;
   const w = replyWindow(th);
-  const runs = serverRuns(store, 'instagram');
+  // by the server's clock; a worker that stopped checking takes no replies
+  const runs = serverTakesReplies(store, Date.parse(store.stamp()));
   const canReply = runs && w.open && !!th.igsid;
   const bytes = utf8Bytes(text);
   const snippets = store.list('snippets', { order: 'sort' });
@@ -120,7 +121,7 @@ export function Thread({ id }) {
         ) : (
           <>
             <p className="hint">{w.open ? 'Replies are sent from the computer app, or in Instagram.' : 'Reply in Instagram (the 24-hour window for replying from the app has closed).'}</p>
-            {w.open && !runs && <p className="hint">Turn on Instagram replies in Settings → Sync on the computer to reply from here.</p>}
+            {w.open && !serverRuns(store, 'instagram') && <p className="hint">Turn on Instagram replies in Settings → Sync on the computer to reply from here.</p>}
             {igButton}
           </>
         )}

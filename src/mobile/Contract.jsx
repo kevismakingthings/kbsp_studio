@@ -30,6 +30,7 @@ export function ContractCheck({ id }) {
   const prior = latestRequest(store, 'esign_send', { contract_id: id });
   const inFlight = !!prior && requestView(store, prior).state !== 'failed';
   const canSend = !locked && !inFlight;
+  const editable = !locked && !inFlight; // not while a send is on its way: it would go out unchanged
   const edit = (fn) => {
     const next = clone(store.get('contracts', id).data);
     fn(next);
@@ -70,7 +71,7 @@ export function ContractCheck({ id }) {
       {!locked && inFlight && <p className="hint">A send for this contract is already {requestView(store, prior).state === 'sent' ? 'done' : 'on its way'}.</p>}
 
       <Section title="Details">
-        {allFields(data.template).map((f) => (EDITABLE.has(f.type) && !locked
+        {allFields(data.template).map((f) => (EDITABLE.has(f.type) && editable
           ? (
             <Field key={f.key} label={String(f.label || f.key).replace(/:$/, '')}>
               <Input type={f.type === 'text' ? 'text' : f.type} value={fieldVal(f) || ''} onCommit={(v) => edit((d) => { (d.fields ||= {})[f.key] = v; })} />
@@ -85,13 +86,13 @@ export function ContractCheck({ id }) {
       <Section title="Price">
         {(data.lineItems || []).map((it, i) => (
           <div key={i} className="m-li">
-            <Input value={it.desc || ''} disabled={locked} aria-label="Description" onCommit={(v) => edit((d) => { d.lineItems[i].desc = v; })} />
-            <Input value={it.price || ''} disabled={locked} inputMode="decimal" aria-label="Price" onCommit={(v) => edit((d) => { d.lineItems[i].price = v.replace(/[^0-9.]/g, ''); })} />
+            <Input value={it.desc || ''} disabled={!editable} aria-label="Description" onCommit={(v) => edit((d) => { d.lineItems[i].desc = v; })} />
+            <Input value={it.price || ''} disabled={!editable} inputMode="decimal" aria-label="Price" onCommit={(v) => edit((d) => { d.lineItems[i].price = v.replace(/[^0-9.]/g, ''); })} />
           </div>
         ))}
         <div className="m-total"><span>Total</span><b>{total.known ? KBContract.fmtMoney(total.total) : 'a price is blank'}</b></div>
         <Field label="Deposit %">
-          <input key={data.retainerPct} type="number" inputMode="numeric" min="0" max="100" step="5" disabled={locked} defaultValue={data.retainerPct}
+          <input key={data.retainerPct} type="number" inputMode="numeric" min="0" max="100" step="5" disabled={!editable} defaultValue={data.retainerPct}
             onBlur={(e) => { const n = Math.min(100, Math.max(0, Number(e.target.value) || 0)); if (n !== store.get('contracts', id).data.retainerPct) edit((d) => { d.retainerPct = n; }); }} />
         </Field>
       </Section>

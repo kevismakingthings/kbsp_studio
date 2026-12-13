@@ -12,6 +12,7 @@ import { geocode } from '../core/integrations/weather.js';
 import { esignStatus, sendForSignature, checkSignature } from '../core/integrations/esign.js';
 import { reviewLink } from '../core/integrations/places.js';
 import { getIntegration } from '../core/integrations/context.js';
+import { latestRequest } from '../core/requests.js';
 import {
   TRACKER_STEPS, TRACKER_LINK_STEPS, autoTrackerStep, trackerStepLabel, trackerFor, trackerUrl, trackerStatus, startTracker, stopTracker,
 } from '../core/integrations/tracker.js';
@@ -145,6 +146,13 @@ function ContractCard({ job, client }) {
     );
   }
   const statusLabel = (CONTRACT_STATUSES.find((s) => s[0] === c.status) || [0, c.status])[1];
+  // a send asked for on the phone, through the sync server: never a second one from here meanwhile
+  // (one left waiting over 10 minutes, a server that stopped, doesn't block this for good: if the
+  // server comes back, it doesn't send a contract that is no longer a draft)
+  const phoneSend = latestRequest(store, 'esign_send', { contract_id: c.id });
+  const fromPhone = !!phoneSend && (phoneSend.status === 'queued' || phoneSend.status === 'sending')
+    && Date.parse(store.stamp()) - Date.parse(phoneSend.updated_at) < 10 * 60000;
+  const phoneUnsure = !!phoneSend && phoneSend.status === 'unknown' && c.status === 'draft' ? phoneSend.error : null;
   const esign = c.esign_provider ? { completed: 'signed online', opened: 'opened by client', declined: 'declined', cancelled: 'cancelled', sent: 'waiting for client' }[c.esign_status] || c.esign_status : null;
 
   return (
@@ -155,7 +163,7 @@ function ContractCard({ job, client }) {
           {c.status === 'draft' ? 'Save PDF & mark sent' : 'Save PDF again'}
         </Button>
         {c.pdf_path && <Button kind="ghost" onClick={() => run(() => host.openPath(c.pdf_path))}>Open PDF</Button>}
-        {c.status !== 'signed' && c.status !== 'void' && <Button onClick={() => setSending(true)}>Send for e-signature…</Button>}
+        {c.status !== 'signed' && c.status !== 'void' && <Button disabled={fromPhone} onClick={() => setSending(true)}>Send for e-signature…</Button>}
         {c.esign_id && !['completed', 'declined', 'cancelled'].includes(c.esign_status) && <Button kind="ghost" onClick={() => run(() => checkSignature(ctx, c.id), (s) => `Status: ${s}`)}>Check status</Button>}
         {c.esign_link && c.esign_status !== 'completed' && <Button kind="ghost" onClick={() => copy(c.esign_link, 'Signing link copied')}>Copy signing link</Button>}
       </div>
@@ -168,6 +176,8 @@ function ContractCard({ job, client }) {
         {c.signed_pdf_path && <Button small kind="ghost" onClick={() => run(() => host.openPath(c.signed_pdf_path))}>Open signed copy</Button>}
         <Button small kind="ghost-danger" onClick={async () => { if (await ask('Void this contract? You can then make a new one.', { danger: true, ok: 'Void' })) setContractStatus(store, c.id, 'void'); }}>Void</Button>
       </div>
+      {fromPhone && c.status !== 'signed' && c.status !== 'void' && <p className="hint">Being sent from the phone…</p>}
+      {phoneUnsure && <p className="hint warn-text">{phoneUnsure}</p>}
       <p className="hint">
         {c.sent_at ? `Sent ${fmtAgo(c.sent_at)}. ` : ''}{c.signed_at ? `Signed ${fmtDay(localDate(c.signed_at))}. ` : ''}
         {c.status === 'sent' && !c.esign_id ? 'Clients who sign on paper: attach a photo or scan of the signed copy.' : ''}
