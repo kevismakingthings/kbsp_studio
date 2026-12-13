@@ -459,11 +459,11 @@ sudo docker compose up -d
 
 The data lives in `/opt/kbsp-sync/kbsp-sync`. It's only a copy of what's on your computers, but include it in your Proxmox backups anyway. To update the service later, run `sudo docker compose pull && sudo docker compose up -d` in the same folder.
 
-### 2. Publish studio.kev-bot.me
+### 2. Publish shots.kev-bot.me
 
-In the Cloudflare dashboard, open the tunnel you made for Documenso (**Zero Trust → Networks → Tunnels**). Under **Routes** (or **Public hostnames**), choose **Add route → Published application** and fill in: subdomain `studio`, domain `kev-bot.me`, service type **HTTP**, URL `localhost:8787`. Save.
+In the Cloudflare dashboard, open the tunnel you made for Documenso (**Zero Trust → Networks → Tunnels**). Under **Routes** (or **Public hostnames**), choose **Add route → Published application** and fill in: subdomain `shots`, domain `kev-bot.me`, service type **HTTP**, URL `localhost:8787`. Save.
 
-Open `https://studio.kev-bot.me/health` in a browser. It should show `{"ok":true,...}`.
+Open `https://shots.kev-bot.me/health` in a browser. It should show `{"ok":true,...}`.
 
 As with Documenso, don't put Cloudflare Access in front of it: the phone app can't get past a login page. Every device has its own key, and the server password is needed to add a computer.
 

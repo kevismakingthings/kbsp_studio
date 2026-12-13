@@ -63,7 +63,7 @@ For the app itself: a Tauri 2 Android build reusing `src/core` and the desktop's
 
 ### Sync service ("KBSP Sync")
 
-- Node service in this repo (`server/`), published as a Docker image to `ghcr.io/kevismakingthings/kbsp-sync` by the existing release workflow. Kev runs it with a `docker compose` file next to Documenso and adds `studio.kev-bot.me` to the existing Cloudflare Tunnel.
+- Node service in this repo (`server/`), published as a Docker image to `ghcr.io/kevismakingthings/kbsp-sync` by the existing release workflow. Kev runs it with a `docker compose` file next to Documenso and adds `shots.kev-bot.me` to the existing Cloudflare Tunnel.
 - Stores records in its own SQLite file (a volume): one row per (table, id) holding the record as JSON, its `updated_at`, the device that sent it, and a server sequence number. Deletions are records too (tombstones).
 - API (HTTPS, JSON, device token in `Authorization: Bearer`):
   - `POST /pair` with the one-time pairing code -> device token.
@@ -107,7 +107,7 @@ For the app itself: a Tauri 2 Android build reusing `src/core` and the desktop's
 ## What Kev provides
 
 - Run the sync container on Proxmox (one compose file) and pick its admin password.
-- Add `studio.kev-bot.me` to the existing Cloudflare Tunnel.
+- Add `shots.kev-bot.me` to the existing Cloudflare Tunnel.
 - Add two repository secrets for signing the Android app (`ANDROID_KEYSTORE_B64`, `ANDROID_KEYSTORE_PASSWORD`). The keystore is generated in the session and handed over privately; Kev keeps a backup, since updates must be signed with the same key.
 - Phase 2: connect Instagram, Google, Home Assistant and Documenso on the server once.
 

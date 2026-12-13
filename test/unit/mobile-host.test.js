@@ -16,7 +16,7 @@ function phoneAdapter() {
       notify: async () => {},
       onCloseRequested: () => () => {},
       closeWindow: async () => {},
-      scanQr: async () => 'kbsp-sync:https://studio.kev-bot.me#ABCD2345',
+      scanQr: async () => 'kbsp-sync:https://shots.kev-bot.me#ABCD2345',
     },
   };
 }
@@ -29,7 +29,7 @@ test('phone host has no photo library, folder picker or updater, and can scan an
   assert.equal(host.photos, null);
   assert.equal(host.pickFolder, null);
   assert.equal(host.updates, null);
-  assert.equal(await host.scanQr(), 'kbsp-sync:https://studio.kev-bot.me#ABCD2345');
+  assert.equal(await host.scanQr(), 'kbsp-sync:https://shots.kev-bot.me#ABCD2345');
   await host.share({ path: 'Clients/Nathan Park/contract.pdf', title: 'Contract' });
   assert.deepEqual(calls.at(-1), ['open_path', { rel: 'Clients/Nathan Park/contract.pdf' }]);
   await host.openUrl('tel:+15555550100');

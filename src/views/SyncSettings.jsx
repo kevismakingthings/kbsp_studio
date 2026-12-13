@@ -9,7 +9,7 @@ import { fmtAgo } from '../core/util.js';
 import { localState } from '../core/sync/local.js';
 import { SyncClient } from '../core/sync/client.js';
 
-export const DEFAULT_SYNC_URL = 'https://studio.kev-bot.me';
+export const DEFAULT_SYNC_URL = 'https://shots.kev-bot.me';
 
 export function useSyncStatus(sync) {
   const [s, setS] = useState(sync ? sync.status : { state: 'off' });

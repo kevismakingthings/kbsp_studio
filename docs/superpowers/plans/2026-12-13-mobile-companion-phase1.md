@@ -19,7 +19,7 @@
 - Not synced: `notifications_sent`, `sync_outbox`, `sync_local`.
 - Every device has its own revocable bearer token. Pairing codes are 8 characters, single use and expire after 10 minutes. Pairing attempts are limited to 10 per minute per IP.
 - Desktop syncs: push debounced 2 s after a write; pull every 30 s while open and on window focus. The phone does the same, plus on resume.
-- Server address default `https://studio.kev-bot.me`; image `ghcr.io/kevismakingthings/kbsp-sync`.
+- Server address default `https://shots.kev-bot.me`; image `ghcr.io/kevismakingthings/kbsp-sync`.
 - No personal details or keys in the repo. The Android keystore never gets committed (`*.jks`, `*.keystore` gitignored).
 - Commits end with the session's attribution lines; no model names.
 
@@ -162,7 +162,7 @@
 
 **Interfaces:**
 - Consumes: `SyncClient` (Task 4).
-- Produces: UI. Not connected: server address (default `https://studio.kev-bot.me`), password, **Connect**. Connected: status, **Sync now**, device list with **Remove**, **Add a phone** (shows the code and a QR code holding `kbsp-sync:<url>#<code>`, with a countdown), **Disconnect**.
+- Produces: UI. Not connected: server address (default `https://shots.kev-bot.me`), password, **Connect**. Connected: status, **Sync now**, device list with **Remove**, **Add a phone** (shows the code and a QR code holding `kbsp-sync:<url>#<code>`, with a countdown), **Disconnect**.
 
 - [ ] **Step 1: Write the e2e step:**
   - connect with the password (toast "Connected")
@@ -184,7 +184,7 @@
 - [ ] **Step 1:** Run `docker build -f server/Dockerfile .` if Docker is available here. Otherwise, check the build context by running `node server/index.js` with `KBSP_SYNC_DB` in a temp folder and `curl /health`. Expected: `{"ok":true,...}`.
 - [ ] **Step 2:** Write the README section:
   - run the compose file on Proxmox next to Documenso (pick a long password)
-  - add the public hostname `studio.kev-bot.me` → `http://localhost:8787` to the existing tunnel
+  - add the public hostname `shots.kev-bot.me` → `http://localhost:8787` to the existing tunnel
   - Settings → Sync on each computer
   - installing the phone app and scanning the code
   - what isn't on the phone
