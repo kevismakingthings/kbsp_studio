@@ -8,25 +8,42 @@ import {
   trackerUrl, newTrackerCode,
 } from '../../src/core/integrations/tracker.js';
 import { syncJob } from '../../src/core/automation.js';
+import { saveReceipt } from '../../src/core/receipt.js';
+import { createContract } from '../../src/core/contracts.js';
 import { addDays, today } from '../../src/core/util.js';
 
 // A stand-in for the tracker API (kev-bot.me repo, cloudflare/tracker-api).
 const KEY = 'test-tracker-key';
 let server, base;
 const pages = new Map();
+const files = new Map(); // '<code>/<name>' -> { bytes, type, name }
 const calls = [];
+let oldService = false; // true: a tracker API from before files (file routes answer 404)
 test.before(async () => {
   server = http.createServer(async (req, res) => {
-    let body = '';
-    for await (const c of req) body += c;
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const raw = Buffer.concat(chunks);
+    const body = raw.toString('utf8');
     calls.push(`${req.method} ${req.url}`);
     const send = (status, j) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(j)); };
     if (req.headers.authorization !== `Bearer ${KEY}`) return send(401, { error: 'missing or wrong key' });
+    const f = req.url.match(/^\/track\/([a-z0-9]+)\/files\/([a-z_]+)$/);
+    if (f && !oldService) {
+      const key = `${f[1]}/${f[2]}`;
+      if (req.method === 'PUT') { files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'] }); return send(200, { code: f[1], name: f[2], size: raw.length }); }
+      if (req.method === 'DELETE') return send(200, { deleted: files.delete(key) });
+      return send(405, { error: 'method not allowed' });
+    }
     const m = req.url.match(/^\/track(?:\/([a-z0-9]+))?$/);
     if (!m) return send(404, { error: 'not found' });
     if (!m[1] && req.method === 'GET') return send(200, { trackers: [...pages.keys()].map((code) => ({ code })) });
     if (req.method === 'PUT') { pages.set(m[1], JSON.parse(body)); return send(200, { code: m[1] }); }
-    if (req.method === 'DELETE') { const had = pages.delete(m[1]); return had ? send(200, { deleted: true }) : send(404, { error: 'not found' }); }
+    if (req.method === 'DELETE') {
+      for (const k of [...files.keys()]) if (k.startsWith(`${m[1]}/`)) files.delete(k);
+      const had = pages.delete(m[1]);
+      return had ? send(200, { deleted: true }) : send(404, { error: 'not found' });
+    }
     return send(405, { error: 'method not allowed' });
   });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -108,24 +125,24 @@ test('tracker: sync sends changes only, and takes pages down', async () => {
   assert.equal(await testTracker(ctx), 0);
 
   calls.length = 0;
-  assert.deepEqual(await syncTracker(ctx), { saved: 1, removed: 0 });
+  assert.deepEqual(await syncTracker(ctx), { saved: 1, removed: 0, uploaded: 0, deleted: 0 });
   assert.equal(pages.get(code).step, 'inquiry');
-  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 0 }, 'nothing changed');
+  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 0, uploaded: 0, deleted: 0 }, 'nothing changed');
 
   st.patch('jobs', job.id, { stage: 'quoted' });
   syncJob(st, job.id);
-  assert.deepEqual(await syncTracker(ctx), { saved: 1, removed: 0 });
+  assert.deepEqual(await syncTracker(ctx), { saved: 1, removed: 0, uploaded: 0, deleted: 0 });
   assert.equal(pages.get(code).step, 'quote');
 
   st.patch('jobs', job.id, { stage: 'lost' });
-  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 1 }, 'lost: page down');
+  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 1, uploaded: 0, deleted: 0 }, 'lost: page down');
   assert.equal(pages.has(code), false);
 
   st.patch('jobs', job.id, { stage: 'quoted' });
   await syncTracker(ctx);
   assert.equal(pages.has(code), true, 'back up');
   stopTracker(st, job.id);
-  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 1 });
+  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 1, uploaded: 0, deleted: 0 });
   assert.equal(pages.size, 0);
 
   // a deleted job's page comes down too
@@ -141,4 +158,112 @@ test('tracker: a wrong key is reported', async () => {
   startTracker(st, job.id);
   await assert.rejects(syncTracker(ctx), /didn't accept the key/);
   await assert.rejects(testTracker(ctx), /didn't accept the key/);
+});
+
+// ---------- receipts and the signed contract ----------
+const sha = async (bytes) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+const putCalls = (code) => calls.filter((c) => c.startsWith(`PUT /track/${code}/files/`));
+
+// A booked job with a received retainer and balance (receipts made) and a signed contract (copy kept).
+async function withPaperwork() {
+  pages.clear(); files.clear(); oldService = false;
+  const s = await setup();
+  const { ctx, st, job } = s;
+  st.patch('jobs', job.id, { stage: 'booked' });
+  const dep = st.save('payments', { job_id: job.id, kind: 'retainer', amount: 500, method: 'zelle', received_at: '2026-12-01T18:00:00.000Z' });
+  const bal = st.save('payments', { job_id: job.id, kind: 'balance', amount: 1500, method: 'zelle', received_at: '2026-12-10T18:00:00.000Z' });
+  await saveReceipt(ctx.host, st, dep.id);
+  await saveReceipt(ctx.host, st, bal.id);
+  const c = createContract(st, st.get('jobs', job.id));
+  const signedRel = 'Clients/SIGNED_CONTRACT.pdf';
+  const signedBytes = new Uint8Array([37, 80, 68, 70, 9, 8, 7]);
+  await ctx.host.write(signedRel, signedBytes);
+  st.patch('contracts', c.id, { status: 'signed', signed_at: '2026-12-02T18:00:00.000Z', signed_pdf_path: signedRel });
+  const code = startTracker(st, job.id);
+  return { ...s, dep, bal, contract: c, code, signedBytes };
+}
+
+test('tracker: receipts and the signed contract reach the page', async () => {
+  const { ctx, st, dep, bal, code, signedBytes } = await withPaperwork();
+  const r = await syncTracker(ctx);
+  assert.deepEqual([r.saved, r.uploaded, r.deleted], [1, 3, 0]);
+  const depBytes = await ctx.host.read(st.get('payments', dep.id).receipt_path);
+  const balBytes = await ctx.host.read(st.get('payments', bal.id).receipt_path);
+  assert.deepEqual(files.get(`${code}/deposit_receipt`).bytes, depBytes);
+  assert.deepEqual(files.get(`${code}/final_receipt`).bytes, balBytes);
+  assert.deepEqual(files.get(`${code}/signed_contract`).bytes, signedBytes);
+  assert.equal(files.get(`${code}/deposit_receipt`).type, 'application/pdf');
+  assert.match(files.get(`${code}/deposit_receipt`).name, /_RECEIPT_.*_RETAINER\.pdf$/);
+  const v = async (b) => (await sha(b)).slice(0, 8);
+  assert.deepEqual(pages.get(code).docs, {
+    deposit: `${base}/track/${code}/files/deposit_receipt?v=${await v(depBytes)}`,
+    final_payment: `${base}/track/${code}/files/final_receipt?v=${await v(balBytes)}`,
+    contract: `${base}/track/${code}/files/signed_contract?v=${await v(signedBytes)}`,
+  });
+  // files go up before the page links to them
+  const order = calls.filter((c) => c.includes(`/track/${code}`));
+  assert.ok(order.indexOf(`PUT /track/${code}`) > order.indexOf(`PUT /track/${code}/files/signed_contract`));
+});
+
+test('tracker: remade receipt is uploaded again', async () => {
+  const { ctx, st, dep, code } = await withPaperwork();
+  await syncTracker(ctx);
+  calls.length = 0;
+  assert.deepEqual(await syncTracker(ctx), { saved: 0, removed: 0, uploaded: 0, deleted: 0 }, 'unchanged files are not sent again');
+  const before = pages.get(code).docs.deposit;
+  await ctx.host.write(st.get('payments', dep.id).receipt_path, new Uint8Array([37, 80, 68, 70, 1, 1, 1]));
+  const r = await syncTracker(ctx);
+  assert.deepEqual([r.saved, r.uploaded], [1, 1]);
+  assert.deepEqual(putCalls(code), [`PUT /track/${code}/files/deposit_receipt`]);
+  assert.deepEqual(files.get(`${code}/deposit_receipt`).bytes, new Uint8Array([37, 80, 68, 70, 1, 1, 1]));
+  assert.notEqual(pages.get(code).docs.deposit, before, 'a new ?v= so the old copy is never shown');
+});
+
+test('tracker: a file not on this computer is left alone', async () => {
+  const { ctx, st, dep, bal, code } = await withPaperwork();
+  // the balance receipt was made on another computer: not here, and not uploaded yet
+  st.patch('payments', bal.id, { receipt_path: 'Elsewhere/NOT_HERE.pdf' });
+  await syncTracker(ctx);
+  assert.equal(files.has(`${code}/final_receipt`), false);
+  assert.equal(pages.get(code).docs.final_payment, undefined);
+  // the deposit receipt was uploaded, then its copy here went missing: it stays on the page
+  const link = pages.get(code).docs.deposit;
+  await ctx.host.remove(st.get('payments', dep.id).receipt_path);
+  calls.length = 0;
+  await syncTracker(ctx);
+  assert.equal(files.has(`${code}/deposit_receipt`), true);
+  assert.equal(pages.get(code).docs.deposit, link);
+  assert.equal(calls.some((c) => c.startsWith('DELETE')), false);
+});
+
+test('tracker: files go when no longer wanted', async () => {
+  const { ctx, st, bal, contract, code } = await withPaperwork();
+  await syncTracker(ctx);
+  calls.length = 0;
+  st.patch('contracts', contract.id, { status: 'void' });
+  st.remove('payments', bal.id);
+  const r = await syncTracker(ctx);
+  assert.deepEqual([r.saved, r.deleted], [1, 2]);
+  assert.deepEqual(Object.keys(pages.get(code).docs), ['deposit']);
+  assert.equal(files.has(`${code}/signed_contract`), false);
+  assert.equal(files.has(`${code}/final_receipt`), false);
+  const save = calls.indexOf(`PUT /track/${code}`);
+  assert.ok(save >= 0 && calls.indexOf(`DELETE /track/${code}/files/signed_contract`) > save, 'the page stops linking first');
+  // the page coming down takes its files
+  stopTracker(st, st.get('contracts', contract.id).job_id);
+  await syncTracker(ctx);
+  assert.equal([...files.keys()].some((k) => k.startsWith(`${code}/`)), false);
+});
+
+test('tracker: an old service still updates pages', async () => {
+  const { ctx, code } = await withPaperwork();
+  oldService = true;
+  await syncTracker(ctx);
+  assert.equal(pages.get(code).step !== undefined, true, 'the page was saved');
+  assert.equal(pages.get(code).docs, undefined);
+  assert.equal((await trackerStatus(ctx)).lastError, 'Update the tracker service (see the README) to show receipts and signed contracts.');
+  oldService = false;
+  await syncTracker(ctx);
+  assert.equal(Object.keys(pages.get(code).docs).length, 3, 'once updated, the files go up');
+  assert.equal((await trackerStatus(ctx)).lastError, null);
 });

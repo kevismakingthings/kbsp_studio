@@ -6,6 +6,7 @@
 //
 // Test-only control routes live under /__test/ (dialog answers, notifications, mock state).
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +53,7 @@ export async function startBridge({ port = 0, configDir, mock = false, followUrl
         if (what === 'ig-dm') { const c = mocks.state.dm.incoming(body.username, body.text, { at: Date.now() - (body.hoursAgo || 0) * 3600000 }); return json(res, 200, { id: c.id }); }
         if (what === 'photo') { Object.assign(commands.photo, body || {}); return json(res, 200, { ejected: commands.photo.ejected, opened: commands.opened.filter((o) => o.kind === 'folder').map((o) => o.target) }); }
         if (what === 'tracker-pages') return json(res, 200, Object.fromEntries(mocks.state.tracker.pages));
+        if (what === 'tracker-files') return json(res, 200, Object.fromEntries([...mocks.state.tracker.files].map(([k, f]) => [k, { type: f.type, name: f.name, size: f.bytes.length, sha256: crypto.createHash('sha256').update(f.bytes).digest('hex') }])));
         if (what === 'ig-sent') return json(res, 200, mocks.state.dm.sent);
         if (what === 'ha-list') { const l = mocks.state.ha.addList(body.id, body.name, body); return json(res, 200, l.items); }
         if (what === 'ha-items') return json(res, 200, mocks.state.ha.lists.get(body.id).items);

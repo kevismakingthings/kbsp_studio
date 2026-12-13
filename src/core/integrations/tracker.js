@@ -9,6 +9,10 @@
 // What the page shows is worked out from the job (stage, contract, payments, dates) by
 // trackerFor(); a job's own tracker_step, tracker_links and tracker_notes can add to it.
 // Only what changed since the last save is sent. A lost or deleted job's page is taken down.
+// Receipts (deposit, final payment) and the signed contract go up as files too:
+//   PUT    /track/<code>/files/<name>   (name: deposit_receipt, final_receipt, signed_contract)
+//   DELETE /track/<code>/files/<name>
+// and the page's "docs" link to them, once each is uploaded.
 import { IntegrationError, apiError, endpoints, getIntegration, setIntegration } from './context.js';
 import { activeContract, jobMoney } from '../automation.js';
 import { reviewLink } from './places.js';
@@ -148,7 +152,7 @@ function monthDay(ymd) {
 }
 
 // What the tracker API gets for a job (null: the job shouldn't have a page).
-export function trackerFor(store, job) {
+export function trackerFor(store, job, docs = {}) {
   if (!job || !job.tracker_code) return null;
   const step = job.tracker_step || autoTrackerStep(store, job);
   if (!step) return null;
@@ -179,40 +183,132 @@ export function trackerFor(store, job) {
     step,
     links: Object.fromEntries(Object.entries(links).filter(([, v]) => v && /^(https?:\/\/|mailto:)/i.test(String(v).trim())).map(([k, v]) => [k, String(v).trim()])),
     notes,
+    ...(Object.values(docs).some(Boolean) ? { docs: Object.fromEntries(Object.entries(docs).filter(([, v]) => v)) } : {}),
   };
 }
 
+// ---------- receipts and the signed contract ----------
+// The files a job's page links to: name -> the file's path in the data folder.
+export const TRACKER_FILES = { deposit_receipt: 'deposit', final_receipt: 'final_payment', signed_contract: 'contract' };
+export const OLD_SERVICE = 'Update the tracker service (see the README) to show receipts and signed contracts.';
+const FILE_TYPES = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic' };
+
+export function trackerFiles(store, job) {
+  const out = {};
+  const latest = (kind) => store.list('payments', { where: { job_id: job.id } })
+    .filter((p) => p.kind === kind && p.received_at && p.receipt_path)
+    .sort((a, b) => String(b.received_at).localeCompare(String(a.received_at)))[0];
+  const dep = latest('retainer'), bal = latest('balance');
+  if (dep) out.deposit_receipt = dep.receipt_path;
+  if (bal) out.final_receipt = bal.receipt_path;
+  const c = activeContract(store, job.id);
+  if (c && c.status === 'signed' && c.signed_pdf_path) out.signed_contract = c.signed_pdf_path;
+  return out;
+}
+
+async function sha256Hex(bytes) {
+  const d = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// false: the tracker service is from before files (it doesn't know the address)
+async function upload(ctx, code, name, rel, bytes) {
+  const key = await ctx.host.secretGet(KEY);
+  if (!key) throw new IntegrationError('Add the tracker key in Settings > Connections.', { reconnect: true });
+  const ext = String(rel).split('.').pop().toLowerCase();
+  const base = String(rel).split('/').pop().replace(/[^\x20-\x7e]/g, '_');
+  let r;
+  try {
+    r = await ctx.host.http({
+      method: 'PUT', url: `${trackerApi(ctx)}/track/${code}/files/${name}`, bytes, timeoutMs: 60_000,
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': FILE_TYPES[ext] || 'application/pdf', 'X-File-Name': base },
+    });
+  } catch (e) {
+    throw new IntegrationError(`Shoot tracker: can't reach ${trackerApi(ctx)} (${e.message || e})`);
+  }
+  if (r.status === 404 || r.status === 405) return false;
+  if (r.status === 401) throw new IntegrationError('The shoot tracker didn\'t accept the key. Check it in Settings > Connections.', { status: 401, reconnect: true });
+  if (!r.ok) throw apiError('Shoot tracker', r);
+  return true;
+}
+
+// Uploads a page's new or changed files; returns its docs and how many went up. uploaded: the
+// hashes on the service (name -> hash), updated in place. null: the service is from before files.
+async function pageFiles(ctx, job, code, uploaded) {
+  let count = 0;
+  const docs = {};
+  for (const [name, rel] of Object.entries(trackerFiles(ctx.store, job))) {
+    let bytes = null;
+    try { bytes = await ctx.host.read(rel); } catch { bytes = null; }
+    if (bytes) {
+      const hash = await sha256Hex(bytes);
+      if (uploaded[name] !== hash) {
+        if (!(await upload(ctx, code, name, rel, bytes))) return null;
+        uploaded[name] = hash;
+        count++;
+      }
+    }
+    // not on this computer: whatever is up already stays, and stays linked
+    if (uploaded[name]) docs[TRACKER_FILES[name]] = `${trackerApi(ctx)}/track/${code}/files/${name}?v=${uploaded[name].slice(0, 8)}`;
+  }
+  return { docs, count };
+}
+
 // ---------- keep the pages up to date ----------
-// sent: { code: hash of what was last saved }, so only changes go out.
+// sent: { code: hash of what was last saved }, so only changes go out. files: { code: { name: hash
+// of the file on the service } }. In a sync: new or changed files go up, then the pages are saved,
+// then files no longer wanted come down, so a page never links to a file that isn't there.
 export async function syncTracker(ctx) {
   const { store } = ctx;
   const cfg = getIntegration(store, NAME);
   const sent = { ...(cfg.sent || {}) };
-  const live = new Map();
-  for (const job of store.list('jobs')) {
-    const t = trackerFor(store, job);
-    if (t) live.set(job.tracker_code, t);
-  }
-  let saved = 0, removed = 0;
-  const done = () => setIntegration(store, NAME, { sent: { ...sent }, lastSync: nowIso(), lastError: null });
+  const files = Object.fromEntries(Object.entries(cfg.files || {}).map(([c, f]) => [c, { ...f }]));
+  let saved = 0, removed = 0, uploaded = 0, deleted = 0;
+  let oldService = false;
+  const done = () => setIntegration(store, NAME, { sent: { ...sent }, files, lastSync: nowIso(), lastError: oldService ? OLD_SERVICE : null });
   try {
-    for (const [code, t] of live) {
+    const live = new Map();
+    for (const job of store.list('jobs')) {
+      if (!trackerFor(store, job)) continue;
+      const code = job.tracker_code;
+      let docs = {};
+      if (!oldService) {
+        const up = files[code] || (files[code] = {});
+        const r = await pageFiles(ctx, job, code, up);
+        if (r) { docs = r.docs; uploaded += r.count; } else oldService = true;
+      }
+      live.set(code, { job, t: trackerFor(store, job, oldService ? {} : docs) });
+    }
+    for (const [code, { t }] of live) {
       const hash = stableHash(t);
       if (sent[code] === hash) continue;
       await call(ctx, 'PUT', `/track/${code}`, t);
       sent[code] = hash;
       saved++;
     }
+    if (!oldService) {
+      for (const [code, { job }] of live) {
+        const wanted = trackerFiles(store, job);
+        for (const name of Object.keys(files[code] || {})) {
+          if (wanted[name]) continue;
+          await call(ctx, 'DELETE', `/track/${code}/files/${name}`);
+          delete files[code][name];
+          deleted++;
+        }
+      }
+    }
     for (const code of Object.keys(sent)) {
       if (live.has(code)) continue;
-      await call(ctx, 'DELETE', `/track/${code}`);
+      await call(ctx, 'DELETE', `/track/${code}`); // its files go with it
       delete sent[code];
+      delete files[code];
       removed++;
     }
+    for (const code of Object.keys(files)) if (!live.has(code) && !sent[code]) delete files[code];
   } finally {
     done();
   }
-  return { saved, removed };
+  return { saved, removed, uploaded, deleted };
 }
 
 // Give a job a page (or take it away: its page comes down at the next sync).

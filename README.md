@@ -208,8 +208,9 @@ Each job can have a private page on your website, `https://kev-bot.me/track/…`
 - **The step** comes from the job: Inquiry → Quote → Contract (sent, not signed) → Deposit (signed, not paid) → Planning (booked) → Final payment (booked, balance unpaid, and the shoot or the balance's due date within 7 days) → Shoot day (paid in full, within 7 days) → Editing (shot or editing) → Gallery (delivered) → Review (review asked) → All done (reviewed or closed). Pick **Step shown** to set it by hand; set it back to Automatic to follow the job again.
 - **Buttons:** the contract's signing link, the gallery link and your Google review link are added on their own. Add the quote, deposit, questionnaire and balance payment links on the card.
 - **A note** on the current step is shown to the client under it.
+- **Receipts and the signed contract:** once you make the receipt for the deposit or the final payment, that step on the page gets a **view receipt** link; once the contract is signed (online, or a scan you attach), the contract step gets **view signed contract**. The app uploads the files to the tracker service, replaces a receipt you make again, and removes a file once it's no longer wanted (the contract voided, the payment deleted) or the page comes down. This needs the tracker service updated once (in the kev-bot.me repo's CUSTOMIZING.md: make the `kbsp-tracker-files` bucket, then deploy); until then the pages keep updating without the files, and the card says “Update the tracker service (see the README) to show receipts and signed contracts.”
 - Changes go up a few seconds after you make them, and the app checks every 10 minutes while it's open. A lost job's page comes down; **Take page down** removes it for good (a new page gets a new link).
-- Anyone with the link can see the page, so keep out of it anything you wouldn't email the client. Search engines are told to leave it out.
+- Anyone with the link can see the page and open its receipts and signed contract, so keep out of it anything you wouldn't email the client. Search engines are told to leave it out.
 
 ### E-signature (Documenso)
 

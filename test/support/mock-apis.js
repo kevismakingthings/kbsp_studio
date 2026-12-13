@@ -38,7 +38,7 @@ export async function startMockApis() {
     docuseal: { submissions: new Map(), lastBody: null },
     documenso: { token: 'api_TESTTOKEN', envelopes: new Map(), lastPayload: null, lastFile: null, lastDistribute: null },
     ha: { token: 'HATOKEN', lists: new Map(), calls: [], seq: 100 },
-    tracker: { key: 'TRACKERKEY', pages: new Map(), calls: [] },
+    tracker: { key: 'TRACKERKEY', pages: new Map(), files: new Map(), calls: [] },
     places: { reviews: [{ name: 'places/X/reviews/1', rating: 5, text: { text: 'Kevin was amazing!' }, authorAttribution: { displayName: 'Nathan' }, publishTime: '2026-12-01T00:00:00Z', googleMapsUri: 'https://maps.google.com/r1' }] },
   };
   let base = '';
@@ -87,10 +87,20 @@ export async function startMockApis() {
         const t = state.tracker;
         t.calls.push(`${req.method} ${p}`);
         if (bearer(req) !== t.key) return send(res, 401, { error: 'missing or wrong key' });
+        const f = p.match(/^\/tracker\/track\/([a-z0-9]+)\/files\/([a-z_]+)$/);
+        if (f) {
+          const key = `${f[1]}/${f[2]}`;
+          if (req.method === 'PUT') { t.files.set(key, { bytes: new Uint8Array(raw), type: req.headers['content-type'], name: req.headers['x-file-name'] }); return send(res, 200, { code: f[1], name: f[2], size: raw.length }); }
+          if (req.method === 'DELETE') return send(res, 200, { deleted: t.files.delete(key) });
+          return send(res, 405, { error: 'method not allowed' });
+        }
         const code = p.slice('/tracker/track/'.length);
         if (!code && req.method === 'GET') return send(res, 200, { trackers: [...t.pages.keys()].map((c) => ({ code: c, name: t.pages.get(c).name })) });
         if (req.method === 'PUT') { t.pages.set(code, JSON.parse(body)); return send(res, 200, { code }); }
-        if (req.method === 'DELETE') return t.pages.delete(code) ? send(res, 200, { deleted: true }) : send(res, 404, { error: 'not found' });
+        if (req.method === 'DELETE') {
+          for (const k of [...t.files.keys()]) if (k.startsWith(`${code}/`)) t.files.delete(k);
+          return t.pages.delete(code) ? send(res, 200, { deleted: true }) : send(res, 404, { error: 'not found' });
+        }
         return send(res, 405, { error: 'method not allowed' });
       }
       // ---------------- Google OAuth ----------------
