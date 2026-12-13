@@ -757,15 +757,22 @@ try {
     await phone.getByText('Sent to mia.chen@example.com').waitFor({ timeout: 15000 });
     await noOverflow('job-sent');
     const got = Buffer.from(bridge.mocks.state.documenso.lastFile.bytes);
-    assert.equal(bridge.mocks.state.documenso.lastDistribute !== null, true);
+    assert.equal(bridge.mocks.state.documenso.lastDistribute.meta.distributionMethod, 'EMAIL');
     assert.deepEqual(bridge.mocks.state.documenso.lastPayload.recipients.map((r) => r.email), ['mia.chen@example.com']);
 
     // the computer's next sync leaves the sent PDF in that job's folder, byte for byte
     await syncBoth();
+    await syncServer.worker.tick(); // a send is never repeated, however many ticks follow
+    const miaEnvelopes = [...bridge.mocks.state.documenso.envelopes.values()].filter((e) => e.recipients.some((r) => r.email === 'mia.chen@example.com'));
+    assert.equal(miaEnvelopes.length, 1, 'the contract went out exactly once');
+    assert.equal(bridge.mocks.state.documenso.lastDistribute.envelopeId, miaEnvelopes[0].id);
+    const [miaRow] = await db("select c.esign_id, c.data from contracts c join jobs j on j.id = c.job_id join clients cl on cl.id = j.client_id where cl.name = 'Mia Chen'");
+    assert.equal(miaRow.esign_id, miaEnvelopes[0].id, 'the contract carries the envelope id');
+    const sentData = typeof miaRow.data === 'string' ? JSON.parse(miaRow.data) : miaRow.data;
+    assert.equal(String(sentData.lineItems[0].price), '777', 'the price changed on the phone is what was sent');
     const sel = "select c.id, c.pdf_path, c.sent_copy_on_server from contracts c join jobs j on j.id = c.job_id join clients cl on cl.id = j.client_id where cl.name = 'Mia Chen'";
     let [mine] = await db(sel);
-    // the computer's sync rounds (syncBoth above) bring the flag in and fetch the copy right after
-    await page.evaluate(() => window.__kbsp.sync.syncOnce());
+    // one sync round (syncBoth above) brings the flag in; the copy is fetched right after it
     for (let i = 0; i < 60 && !(mine && mine.pdf_path); i++) { await page.waitForTimeout(250); [mine] = await db(sel); }
     assert.ok(mine && mine.pdf_path, 'the sent contract is in the job folder: ' + JSON.stringify(mine));
     assert.equal(mine.sent_copy_on_server, 0);
@@ -782,8 +789,8 @@ try {
     await toast('Instagram replies: off');
     await tab('Messages');
     await phone.locator('.m-row', { hasText: 'mia.chen' }).click();
-    for (let i = 0; i < 40 && !(await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.').count()); i++) { await syncBoth(); await phone.waitForTimeout(250); }
-    await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.').waitFor({ timeout: 15000 });
+    for (let i = 0; i < 40 && !(await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.', { exact: true }).count()); i++) { await syncBoth(); await phone.waitForTimeout(250); }
+    await phone.getByText('Turn on Instagram replies in Settings → Sync on the computer to reply from here.', { exact: true }).waitFor({ timeout: 15000 });
     await noOverflow('thread-off');
   });
 

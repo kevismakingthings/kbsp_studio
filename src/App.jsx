@@ -93,9 +93,17 @@ function Shell({ host, session }) {
   const sync = useMemo(() => new SyncClient(ctx), [ctx]);
   // Saves the exact copies of contracts the sync server sent; never two runs at once.
   const fetching = useRef(null);
+  const fetchAgain = useRef(false);
   const fetchCopies = useCallback(() => {
     if (store.readOnly || !SyncClient.configured(ctx) || sync.status.state === 'disconnected') return Promise.resolve();
-    if (!fetching.current) fetching.current = fetchSentCopies(ctx, sync).catch((e) => console.warn('sent copies', e)).finally(() => { fetching.current = null; });
+    // a call during a run (a flag may have just arrived) asks for one more run, and waits for it
+    if (fetching.current) { fetchAgain.current = true; return fetching.current; }
+    fetching.current = (async () => {
+      do {
+        fetchAgain.current = false;
+        await fetchSentCopies(ctx, sync).catch((e) => console.warn('sent copies', e));
+      } while (fetchAgain.current);
+    })().finally(() => { fetching.current = null; });
     return fetching.current;
   }, [ctx, store, sync]);
   useEffect(() => {
