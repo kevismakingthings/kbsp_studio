@@ -221,28 +221,35 @@ test('library: folder found by date and name, renaming files, backup copy, not e
   const { ctx, host, store, volumes, root } = await setup();
   const backup = path.join(tmpDir('kbsp-backup-'), 'Backup');
   await saveLibrary(ctx, { root, backup });
+  // relative to today: autoJobFolders skips shoots more than a week before the library was set up
+  const shoot = addDays(today(), -3);
+  const [yyyy, mm, dd] = shoot.split('-');
+  const maya = `${yyyy}/4. MAYA FAMILY PICS (${mm}.${dd}.${yyyy.slice(2)})`;
+  fs.rmSync(path.join(root, '2026', '4. MAYA FAMILY PICS (12.05.26)'), { recursive: true });
+  fs.mkdirSync(path.join(root, maya, 'RAWS'), { recursive: true });
   const client = store.save('clients', { name: 'Maya Rivera' });
-  const job = store.save('jobs', { client_id: client.id, type: 'family', stage: 'booked', shoot_date: '2026-12-05' });
-  // "4. MAYA FAMILY PICS (12.05.26)" isn't exactly the pattern, but it has her name and the date
+  const job = store.save('jobs', { client_id: client.id, type: 'family', stage: 'booked', shoot_date: shoot });
+  // "4. MAYA FAMILY PICS (...)" isn't exactly the pattern, but it has her name and the date
   await autoJobFolders(ctx);
-  assert.equal(store.get('jobs', job.id).photo_folder, '2026/4. MAYA FAMILY PICS (12.05.26)');
-  assert.equal(await nextFolder(ctx, { client_id: client.id, type: 'engagement', shoot_date: '2026-12-30' }), '2026/6. MAYA ENGAGEMENT (12.30.26)');
-  const card = makeCard(volumes, 'CARD', '2026-12-05', { n: 1 });
+  assert.equal(store.get('jobs', job.id).photo_folder, maya);
+  assert.equal(await nextFolder(ctx, { client_id: client.id, type: 'engagement', shoot_date: shoot }),
+    `${yyyy}/${yyyy === '2026' ? 6 : 5}. MAYA ENGAGEMENT (${mm}.${dd}.${yyyy.slice(2)})`);
+  const card = makeCard(volumes, 'CARD', shoot, { n: 1 });
   const { sessions } = await scanSource(ctx, card.path);
   sessions[0].jobId = job.id;
-  sessions.push({ key: 'x', date: '2026-12-05', files: [], jobId: PERSONAL }); // no personal folder set: nothing happens
+  sessions.push({ key: 'x', date: shoot, files: [], jobId: PERSONAL }); // no personal folder set: nothing happens
 
   setPhotoPrefs(store, { rename: true });
   const plan = await buildPlan(ctx, sessions);
-  assert.deepEqual(plan.items.map((i) => path.basename(i.dests[0])), ['2026-12-05_MayaRivera_IMG_0001.CR3', '2026-12-05_MayaRivera_IMG_0001.JPG']);
-  assert.equal(plan.items[0].dests[1], path.join(backup, '2026', '4. MAYA FAMILY PICS (12.05.26)', 'RAWS', '2026-12-05_MayaRivera_IMG_0001.CR3'));
+  assert.deepEqual(plan.items.map((i) => path.basename(i.dests[0])), [`${shoot}_MayaRivera_IMG_0001.CR3`, `${shoot}_MayaRivera_IMG_0001.JPG`]);
+  assert.equal(plan.items[0].dests[1], path.join(backup, maya, 'RAWS', `${shoot}_MayaRivera_IMG_0001.CR3`));
 
   host.commands.photo.freeBytes = 1000;
   await assert.rejects(() => runImport(ctx, plan, { pollMs: 5 }), /Not enough space/);
   host.commands.photo.freeBytes = null;
   const r = await runImport(ctx, plan, { pollMs: 5 });
   assert.equal(r.copied, 2);
-  assert.ok(fs.existsSync(path.join(backup, '2026', '4. MAYA FAMILY PICS (12.05.26)', 'RAWS', '2026-12-05_MayaRivera_IMG_0001.JPG')));
+  assert.ok(fs.existsSync(path.join(backup, maya, 'RAWS', `${shoot}_MayaRivera_IMG_0001.JPG`)));
 
   // the library's drive isn't there: nothing is created in its place
   fs.renameSync(root, root + '-away');
