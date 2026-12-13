@@ -26,6 +26,7 @@ const SERVICES_FILE = 'services.json';
 
 const turnOn = (name) => `Turn on ${SERVICE_LABELS[name]} in Settings → Sync on the computer.`;
 const mayHaveSent = (label) => `May have been sent: check ${label} before trying again.`;
+const invalid = (m) => Object.assign(new Error(m), { validation: true });
 const message = (e) => String((e && e.message) || e || '').trim() || 'Something went wrong.';
 const safeId = (id) => typeof id === 'string' && /^[\w-]+$/.test(id);
 const providerLabel = (id) => (ESIGN_PROVIDERS.find((p) => p.id === id) || ESIGN_PROVIDERS[0]).label;
@@ -298,7 +299,7 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
     },
 
     async setService(name, { secrets, settings } = {}) {
-      if (!SERVER_SERVICES.includes(name)) throw new Error('Unknown service: ' + name);
+      if (!SERVER_SERVICES.includes(name)) throw invalid('Unknown service: ' + name);
       const given = secrets && typeof secrets === 'object' ? secrets : {};
       let key, entry;
       if (name === 'instagram') {
@@ -306,15 +307,15 @@ export async function createWorker({ dir, SQL, endpoints = {}, now = Date.now })
         entry = {};
       } else {
         const p = ESIGN_PROVIDERS.find((x) => x.id === (settings && settings.provider));
-        if (!p) throw new Error('Choose Documenso or DocuSeal for e-signing.');
+        if (!p) throw invalid('Choose Documenso or DocuSeal for e-signing.');
         const baseUrl = String((settings && settings.baseUrl) || '').trim().replace(/\/+$/, '');
-        if (!/^https?:\/\/[^\s/]+/i.test(baseUrl)) throw new Error(`The ${p.label} server address is missing.`);
+        if (!/^https?:\/\/[^\s/]+/i.test(baseUrl)) throw invalid(`The ${p.label} server address is missing.`);
         key = p.secretKey;
         entry = { provider: p.id, baseUrl };
       }
       const value = given[key];
       if (typeof value !== 'string' || !value.trim() || Object.keys(given).some((k) => k !== key)) {
-        throw new Error(`${SERVICE_LABELS[name]} needs exactly one key: ${key}.`);
+        throw invalid(`${SERVICE_LABELS[name]} needs exactly one key: ${key}.`);
       }
       for (const k of SECRET_NAMES[name]) if (k !== key) await host.secretDelete(k);
       await host.secretSet(key, value);

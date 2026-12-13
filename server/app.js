@@ -4,7 +4,6 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { openDb } from './db.js';
-import { createWorker } from './worker.js';
 import { mergeRecord } from '../src/core/sync/merge.js';
 
 const MAX_BODY = 10 * 1024 * 1024;
@@ -53,15 +52,28 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now, worker
     if (!body.password || !safeEqual(String(body.password), adminPassword)) { failed(ip); throw new HttpError(401, { error: 'Wrong password' }); }
   };
   const needWorker = () => { if (!worker) throw new HttpError(404, { error: 'This server has no services' }); return worker; };
+  const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return ''; } };
   const SERVICES = ['instagram', 'esign'];
 
+  // The worker is optional: if it can't start, plain sync keeps running without it.
   const startWorker = async (url) => {
-    const w = await createWorker({ dir: workerOpts.dir || path.join(path.dirname(dbPath), 'worker'), SQL: workerOpts.SQL, endpoints: workerOpts.endpoints || {}, now });
-    worker = w;
-    const creds = await w.credentials();
-    const row = creds && store.st.deviceById.get(creds.deviceId);
-    if (!row || row.revoked_at) await w.setCredentials(newDevice('KBSP Sync server', 'worker'));
-    await w.start(url);
+    let w = null;
+    try {
+      const { createWorker } = await import('./worker.js');
+      w = await createWorker({ dir: workerOpts.dir || path.join(path.dirname(dbPath), 'worker'), SQL: workerOpts.SQL, endpoints: workerOpts.endpoints || {}, now });
+      const creds = await w.credentials();
+      const row = creds && store.st.deviceById.get(creds.deviceId);
+      if (!row || row.revoked_at) {
+        store.st.revokeWorkers.run(iso());
+        await w.setCredentials(newDevice('KBSP Sync server', 'worker'));
+      }
+      worker = w;
+      w.start(url).catch((e) => console.error('KBSP Sync worker:', e && e.message));
+    } catch (e) {
+      console.error('KBSP Sync: the services worker could not start; syncing without it:', e && e.message);
+      worker = null;
+      if (w) await w.stop().catch(() => {});
+    }
   };
 
   const routes = {
@@ -143,14 +155,18 @@ export function createSyncServer({ dbPath, adminPassword, now = Date.now, worker
           const w = needWorker();
           if (!SERVICES.includes(svc[1])) throw new HttpError(404, { error: 'Not found' });
           if (r.method === 'DELETE') return w.removeService(svc[1]).then(() => ({ ok: true }));
-          return w.setService(svc[1], { secrets: b.secrets, settings: b.settings }).then(() => ({ ok: true }), (e) => { throw new HttpError(400, { error: String((e && e.message) || 'Bad service settings') }); });
+          return w.setService(svc[1], { secrets: b.secrets, settings: b.settings }).then(() => ({ ok: true }), (e) => {
+            if (e && e.validation) throw new HttpError(400, { error: e.message });
+            console.error('KBSP Sync: saving a service failed:', e && e.code || e && e.name);
+            throw new HttpError(500, { error: 'Server error' });
+          });
         };
       }
       const file = /^\/files\/contracts\/([^/]+)$/.exec(url.pathname);
       if (!route && file && req.method === 'GET') {
         route = (r) => {
           auth(r);
-          const copy = worker && worker.sentCopy(decodeURIComponent(file[1]));
+          const copy = worker && worker.sentCopy(safeDecode(file[1]));
           if (!copy) throw new HttpError(404, { error: 'Not found' });
           return { raw: copy };
         };

@@ -433,8 +433,10 @@ test('a pushed request wakes the worker', async () => {
   const req = queueRequest(phone.store, 'ig_reply', { thread_id: th.id, text: 'Woken up' });
   await phone.client.syncOnce();
   const until = Date.now() + 2000;
-  while (Date.now() < until && mock.state.dm.sent.length === 0) await new Promise((r) => setTimeout(r, 50));
-  await phone.client.syncOnce();
+  while (Date.now() < until && phone.store.get('service_requests', req.id).status !== 'sent') {
+    await new Promise((r) => setTimeout(r, 100));
+    await phone.client.syncOnce();
+  }
   assert.equal(phone.store.get('service_requests', req.id).status, 'sent');
   assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Woken up']);
 });

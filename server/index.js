@@ -14,5 +14,5 @@ const srv = createSyncServer({
   worker: { SQL },
 });
 const port = Number(process.env.PORT || 8787);
-srv.listen(port, process.env.HOST || '0.0.0.0').then(() => console.log(`KBSP Sync listening on port ${port}`));
+srv.listen(port, process.env.HOST || '0.0.0.0').then(() => console.log(`KBSP Sync listening on port ${port}`)).catch((e) => { console.error('KBSP Sync could not start:', e && e.message); process.exit(1); });
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => srv.close().then(() => process.exit(0)));

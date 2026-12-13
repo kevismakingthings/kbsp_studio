@@ -198,9 +198,13 @@ test('keys never come back, and the worker device is hidden', async () => {
   const s = await withWorker();
   const seen = [];
   seen.push((await s.call('PUT', '/services/instagram', { token: s.token, body: { password: PW, ...IG } })).text);
+  await s.srv.worker.tick(); // publishes server.services
   seen.push((await s.call('GET', '/devices', { token: s.token })).text);
-  seen.push((await s.call('GET', '/pull?since=0', { token: s.token })).text);
-  seen.push((await s.call('GET', '/health')).text);
+  const pull = await s.call('GET', '/pull?since=0', { token: s.token });
+  seen.push(pull.text, (await s.call('GET', '/health')).text);
+  seen.push((await s.call('GET', '/files/contracts/nope', { token: s.token })).text);
+  const svc = s.json(pull).records.find((r) => r.table === 'settings' && r.id === 'server.services');
+  assert.equal(svc && svc.data.value.instagram.on, true, 'server.services is published');
   for (const t of seen) assert.ok(!t.includes('SECRET-TOKEN-123'));
   assert.deepEqual(s.json(await s.call('GET', '/devices', { token: s.token })).map((d) => d.name), ['Mac']);
   await s.srv.close();
@@ -247,4 +251,41 @@ test('sent copy download', async () => {
   assert.equal((await s.call('GET', '/files/contracts/other', { token: s.token })).status, 404);
   assert.equal((await s.call('GET', '/files/contracts/c1')).status, 401);
   await s.srv.close();
+});
+
+test('a worker that can\'t start leaves plain sync running', async () => {
+  const SQL = await loadSql();
+  const base = tmpDir('kbsp-sync-');
+  fs.writeFileSync(path.join(base, 'blocked'), 'a file, not a folder');
+  const srv = createSyncServer({ dbPath: path.join(base, 'sync.db'), adminPassword: PW, worker: { SQL, dir: path.join(base, 'blocked', 'worker') } });
+  const url = await srv.listen(0, '127.0.0.1');
+  assert.equal(srv.worker, null);
+  const r = await fetch(url + '/devices', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: PW, name: 'Mac' }) });
+  assert.equal(r.status, 200);
+  const { token } = await r.json();
+  const put = await fetch(url + '/services/instagram', { method: 'PUT', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify({ password: PW, secrets: {} }) });
+  assert.deepEqual([put.status, (await put.json()).error], [404, 'This server has no services']);
+  await srv.close();
+});
+
+test('a bad file id answers 404', async () => {
+  const s = await withWorker();
+  assert.equal((await s.call('GET', '/files/contracts/%E0', { token: s.token })).status, 404);
+  await s.srv.close();
+});
+
+test('a 1.7 database (devices without kind) still works', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const crypto = await import('node:crypto');
+  const dbPath = path.join(tmpDir('kbsp-sync-'), 'sync.db');
+  const db = new DatabaseSync(dbPath);
+  db.exec('CREATE TABLE devices (id TEXT PRIMARY KEY, name TEXT, token_hash TEXT UNIQUE, created_at TEXT, last_seen TEXT, revoked_at TEXT)');
+  db.prepare('INSERT INTO devices (id, name, token_hash, created_at, last_seen) VALUES (?,?,?,?,?)').run('dev_old', 'Old Mac', crypto.createHash('sha256').update('old-token').digest('hex'), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+  db.close();
+  const srv = createSyncServer({ dbPath, adminPassword: PW });
+  const url = await srv.listen(0, '127.0.0.1');
+  const res = await fetch(url + '/devices', { headers: { authorization: 'Bearer old-token' } });
+  assert.equal(res.status, 200);
+  assert.deepEqual((await res.json()).map((d) => d.name), ['Old Mac']);
+  await srv.close();
 });

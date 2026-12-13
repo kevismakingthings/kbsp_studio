@@ -35,6 +35,7 @@ export function openDb(dbPath) {
     deviceByToken: q('SELECT * FROM devices WHERE token_hash = ?'),
     seen: q('UPDATE devices SET last_seen = ? WHERE id = ?'),
     devices: q("SELECT id, name, created_at, last_seen FROM devices WHERE revoked_at IS NULL AND (kind IS NULL OR kind != 'worker') ORDER BY created_at"),
+    revokeWorkers: q("UPDATE devices SET revoked_at = ? WHERE kind = 'worker' AND revoked_at IS NULL"),
     revoke: q('UPDATE devices SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL'),
     addCode: q('INSERT INTO codes (code, expires_at, created_by) VALUES (?,?,?)'),
     getCode: q('SELECT * FROM codes WHERE code = ?'),
