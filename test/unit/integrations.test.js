@@ -18,6 +18,8 @@ import { syncJob, needsYou } from '../../src/core/automation.js';
 import { syncInstagramMessages, sendInstagramMessage, unreadCount, isUnread, markRead, replyWindow, linkClient, messagesStatus, isoTime } from '../../src/core/integrations/igmessages.js';
 import { createContract } from '../../src/core/contracts.js';
 import { addDays, today } from '../../src/core/util.js';
+import { serviceSecrets, localFingerprint } from '../../src/core/serverkeys.js';
+import { fingerprint } from '../../src/core/services.js';
 
 let mock;
 test.before(async () => { mock = await startMockApis(); });
@@ -433,4 +435,54 @@ test('weather, place search and sun times', async () => {
   assert.equal(f.atHour.temp, 64);
   const sun = sunSummary('2026-12-08', 33.695, -118.045);
   assert.match(sun.sunsetText, /^4:4\d PM$/);
+});
+
+test('pinned address wins over synced settings', async () => {
+  const { ctx, job } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: 'http://127.0.0.1:9' });
+  await assert.rejects(sendForSignature(ctx, c.id, { email: 'nathan@example.com' }), /can't reach/);
+  const pinned = { ...ctx, pinned: { esign: { provider: 'documenso', baseUrl: mock.documensoBase } } };
+  const sent = await sendForSignature(pinned, c.id, { email: 'nathan@example.com' });
+  assert.equal(sent.provider, 'documenso');
+  assert.match(sent.id, /^envelope_/);
+});
+
+test('keepSentCopy receives the exact bytes and nothing is written to the data folder', async () => {
+  const { ctx, job, dir } = await signatureSetup();
+  ctx.store.patch('jobs', job.id, { stage: 'quoted' });
+  const c = createContract(ctx.store, ctx.store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  const kept = [];
+  const before = fs.readdirSync(dir).length;
+  await sendForSignature({ ...ctx, keepSentCopy: async (id, name, bytes) => { kept.push({ id, name, bytes }); } }, c.id, { email: 'nathan@example.com' });
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].id, c.id);
+  assert.equal(kept[0].name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  assert.deepEqual(Buffer.from(kept[0].bytes), Buffer.from(mock.state.documenso.lastFile.bytes));
+  assert.equal(fs.readdirSync(dir).length, before);
+  const after = ctx.store.get('contracts', c.id);
+  assert.equal(after.pdf_path, null);
+  assert.equal(after.sent_copy_on_server, 1);
+  assert.equal(after.esign_status, 'sent');
+});
+
+test('serviceSecrets refuses when not connected', async () => {
+  const { ctx } = await setup();
+  await assert.rejects(serviceSecrets(ctx, 'instagram'), /Connect Instagram replies on this computer first\./);
+  await assert.rejects(serviceSecrets(ctx, 'esign'), /Connect E-signing on this computer first\./);
+  assert.equal(await localFingerprint(ctx, 'instagram'), null);
+  assert.equal(await localFingerprint(ctx, 'esign'), null);
+});
+
+test('serviceSecrets for esign names the provider and address', async () => {
+  const { ctx } = await setup();
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  const s = await serviceSecrets(ctx, 'esign');
+  assert.deepEqual(s, { secrets: { documenso_api_token: 'api_KEY' }, settings: { provider: 'documenso', baseUrl: mock.documensoBase } });
+  assert.equal(await localFingerprint(ctx, 'esign'), await fingerprint({ documenso_api_token: 'api_KEY' }));
+  await ctx.host.secretSet('instagram_token', JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }));
+  const ig = await serviceSecrets(ctx, 'instagram');
+  assert.deepEqual(ig, { secrets: { instagram_token: JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }) }, settings: {} });
 });

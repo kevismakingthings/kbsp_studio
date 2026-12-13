@@ -17,12 +17,13 @@ export const DOCUMENSO_CLOUD = 'https://app.documenso.com';
 export function documensoSite(url) {
   return String(url || '').trim().replace(/\/+$/, '').replace(/\/api(\/v\d+)?$/i, '').replace(/\/+$/, '');
 }
-const site = (store) => documensoSite(getIntegration(store, 'documenso').baseUrl);
+// The server's worker pins the address it was handed with the key; otherwise the synced setting.
+const site = (ctx) => documensoSite(ctx.pinned?.esign?.provider === 'documenso' && ctx.pinned.esign.baseUrl ? ctx.pinned.esign.baseUrl : getIntegration(ctx.store, 'documenso').baseUrl);
 
 async function call(ctx, method, path, { json, multipart, binary } = {}) {
   const token = await ctx.host.secretGet(KEY);
   if (!token) throw new IntegrationError('Add your Documenso API token in Settings > Connections.', { reconnect: true });
-  const base = site(ctx.store);
+  const base = site(ctx);
   if (!/^https?:\/\/[^/]+/i.test(base)) throw new IntegrationError('Add your Documenso server address in Settings > Connections.', { reconnect: true });
   let r;
   try {
@@ -53,11 +54,12 @@ function clientRecipient(recipients) {
 export const documenso = {
   id: 'documenso',
   label: 'Documenso',
+  secretKey: KEY,
   cloud: DOCUMENSO_CLOUD,
 
   async status(ctx) {
     const cfg = getIntegration(ctx.store, 'documenso');
-    return { connected: !!(await ctx.host.secretGet(KEY)) && !!site(ctx.store), baseUrl: site(ctx.store), lastError: cfg.lastError };
+    return { connected: !!(await ctx.host.secretGet(KEY)) && !!site(ctx), baseUrl: site(ctx), lastError: cfg.lastError };
   },
   async saveConfig(ctx, { apiKey, baseUrl }) {
     if (baseUrl != null) {

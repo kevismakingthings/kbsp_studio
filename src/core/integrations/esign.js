@@ -39,7 +39,7 @@ export async function esignStatus(ctx, providerId) {
 
 export async function sendForSignature(ctx, contractId, { email, sendEmail = true, message } = {}) {
   const { store } = ctx;
-  const p = esignProvider(store);
+  const p = ctx.pinned?.esign ? byId(ctx.pinned.esign.provider) : esignProvider(store);
   const c = store.get('contracts', contractId);
   const job = store.get('jobs', c.job_id);
   const client = store.get('clients', job.client_id);
@@ -63,10 +63,14 @@ export async function sendForSignature(ctx, contractId, { email, sendEmail = tru
     replyTo: business.email || undefined, contractId,
   });
   // keep a copy of exactly what was sent; the signed copy is named after it
-  const sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
+  // (on the server there is no data folder: the hook keeps the bytes and computers fetch them)
+  let sentPath = null;
+  if (ctx.keepSentCopy) await ctx.keepSentCopy(contractId, fileName, bytes);
+  else sentPath = await writeDoc(ctx.host, jobFolder(client, job), fileName, bytes);
   store.batch(() => {
     store.patch('contracts', c.id, {
       pdf_path: sentPath,
+      ...(ctx.keepSentCopy ? { sent_copy_on_server: 1 } : {}),
       esign_provider: p.id, esign_id: String(res.id), esign_status: 'sent', esign_link: res.link || null, esign_checked_at: nowIso(),
       status: c.status === 'draft' ? 'sent' : c.status, sent_at: c.sent_at || nowIso(),
     });
