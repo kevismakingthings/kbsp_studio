@@ -12,6 +12,8 @@ gradlePlugin {
 }
 
 repositories {
+    // Google's mirror of Maven Central first: Maven Central sometimes refuses GitHub's build machines (403).
+    maven("https://maven-central.storage-download.googleapis.com/maven2/")
     google()
     mavenCentral()
 }

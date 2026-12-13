@@ -9,7 +9,11 @@ name: android
 on:
   push:
     branches-ignore: [main]
+  # Run by hand with a released version (e.g. 1.6.0) to sign the APK and add it to that release.
   workflow_dispatch:
+    inputs:
+      version: { type: string, required: false, default: '', description: 'Released version to add the signed APK to (empty: just build)' }
+      notes: { type: string, required: false, default: '', description: 'Notes shown in the phone update banner' }
   workflow_call:
     inputs:
       version: { type: string, required: true }
@@ -23,7 +27,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: 17 }
+        with: { distribution: temurin, java-version: 17, cache: gradle }
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: aarch64-linux-android }
       - uses: Swatinem/rust-cache@v2
