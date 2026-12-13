@@ -87,3 +87,22 @@ test('a damaged secrets or config file is an error, not an empty one', async () 
   fs.writeFileSync(path.join(dir, 'config.json'), 'nope');
   await assert.rejects(() => host.configGet(), /config\.json/);
 });
+
+test('a dangling symlink out of the folder is refused', async () => {
+  const dir = tmpDir('kbsp-worker-');
+  const outside = tmpDir('kbsp-outside-');
+  fs.symlinkSync(path.join(outside, 'newfile.txt'), path.join(dir, 'dangle'));
+  const host = workerHost(dir);
+  await assert.rejects(() => host.write('dangle', new Uint8Array([1]), { atomic: false }), /outside/);
+  await assert.rejects(() => host.write('dangle', new Uint8Array([1])), /outside/);
+  assert.equal(fs.existsSync(path.join(outside, 'newfile.txt')), false);
+});
+
+test('a secrets file that is not an object is damaged', async () => {
+  const dir = tmpDir('kbsp-worker-');
+  const host = workerHost(dir);
+  for (const bad of ['[]', 'null', '"x"']) {
+    fs.writeFileSync(path.join(dir, 'secrets.json'), bad);
+    await assert.rejects(() => host.secretSet('a', 'b'), /secrets\.json/);
+  }
+});

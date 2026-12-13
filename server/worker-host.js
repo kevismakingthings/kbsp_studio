@@ -21,6 +21,10 @@ export function workerHost(dir) {
     while (true) {
       try { q = fs.realpathSync(q); break; } catch (e) {
         if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e;
+        // a link whose target is missing: writing through it would create the target elsewhere
+        let link = false;
+        try { link = fs.lstatSync(q).isSymbolicLink(); } catch { /* not there at all */ }
+        if (link) throw new Error('Path is outside the worker folder: ' + rel);
         const up = path.dirname(q);
         if (up === q) break;
         q = up;
@@ -44,7 +48,10 @@ export function workerHost(dir) {
       if (e.code === 'ENOENT') return {};
       throw new Error(`Can't read ${file}: ${e.code || 'error'}`);
     }
-    try { return JSON.parse(text); } catch { throw new Error(`${file} is damaged and can't be read`); }
+    let v;
+    try { v = JSON.parse(text); } catch { v = undefined; }
+    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw new Error(`${file} is damaged and can't be read`);
+    return v;
   };
   const secretsFile = path.join(root, 'secrets.json');
 
