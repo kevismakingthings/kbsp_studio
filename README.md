@@ -205,7 +205,7 @@ Each job can have a private page on your website, `https://kev-bot.me/track/…`
 
 **Use it:** on a job, press **Make a tracker page** in the Client tracker card, then **Copy link** and send it.
 
-- **The step** comes from the job: Inquiry → Quote → Contract (sent, not signed) → Deposit (signed, not paid) → Planning (booked) → Shoot day (booked, within 7 days) → Editing (shot or editing) → Final payment (delivered with a balance due) → Gallery (delivered) → Review (review asked) → All done (reviewed or closed). Pick **Step shown** to set it by hand; set it back to Automatic to follow the job again.
+- **The step** comes from the job: Inquiry → Quote → Contract (sent, not signed) → Deposit (signed, not paid) → Planning (booked) → Final payment (booked, balance unpaid, and the shoot or the balance's due date within 7 days) → Shoot day (paid in full, within 7 days) → Editing (shot or editing) → Gallery (delivered) → Review (review asked) → All done (reviewed or closed). Pick **Step shown** to set it by hand; set it back to Automatic to follow the job again.
 - **Buttons:** the contract's signing link, the gallery link and your Google review link are added on their own. Add the quote, deposit, questionnaire and balance payment links on the card.
 - **A note** on the current step is shown to the client under it.
 - Changes go up a few seconds after you make them, and the app checks every 10 minutes while it's open. A lost job's page comes down; **Take page down** removes it for good (a new page gets a new link).
