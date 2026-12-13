@@ -1,0 +1,322 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Session } from '../../src/core/session.js';
+import { nodeHost, loadSql, tmpDir } from '../support/node-host.js';
+import { startMockApis } from '../support/mock-apis.js';
+import { createSyncServer } from '../../server/app.js';
+import { createWorker } from '../../server/worker.js';
+import { SyncClient } from '../../src/core/sync/client.js';
+import { queueRequest, requestView } from '../../src/core/requests.js';
+import { serverServices, serverChecksDms } from '../../src/core/services.js';
+import { serviceSecrets, localFingerprint } from '../../src/core/serverkeys.js';
+import { connectInstagram } from '../../src/core/integrations/instagram.js';
+import { syncInstagramMessages } from '../../src/core/integrations/igmessages.js';
+import { documenso } from '../../src/core/integrations/documenso.js';
+import { createContract } from '../../src/core/contracts.js';
+import { syncJob } from '../../src/core/automation.js';
+import { addDays, today } from '../../src/core/util.js';
+
+const PASSWORD = 'correct horse battery';
+const HOUR = 3600000;
+const WINDOW = 'Instagram only allows replies within 24 hours of their last message. Reply in the Instagram app instead.';
+
+let mock, SQL;
+test.before(async () => { mock = await startMockApis(); SQL = await loadSql(); });
+test.after(async () => { await mock.close(); });
+// closed after each test, passed or not (an open server would keep the run from ending)
+const open = [];
+test.afterEach(async () => { while (open.length) await open.pop()().catch(() => {}); });
+
+async function device(name) {
+  const host = nodeHost();
+  await host.configSet({ endpoints: mock.endpoints });
+  const session = new Session(host, SQL);
+  await session.start();
+  await session.setup({ dataDir: tmpDir(), deviceName: name });
+  const ctx = { host, store: session.store, config: session.config };
+  const client = new SyncClient(ctx, { pushDelayMs: 10, pullEveryMs: 100000 });
+  return { ctx, store: session.store, client };
+}
+
+// A sync server, a computer, a paired phone and the worker wired to the server by hand.
+async function studio({ now } = {}) {
+  const dm = mock.state.dm;
+  dm.convs.length = 0; dm.sent.length = 0; dm.messaging = true; dm.expand = true;
+  const srv = createSyncServer({ dbPath: path.join(tmpDir('kbsp-sync-'), 'sync.db'), adminPassword: PASSWORD });
+  const url = await srv.listen(0, '127.0.0.1');
+  const desk = await device('Mac');
+  await desk.client.connect({ url, password: PASSWORD, deviceName: 'Mac' });
+  const phone = await device('Pixel');
+  await phone.client.pair({ url, code: (await desk.client.newPairingCode()).code, deviceName: 'Pixel' });
+  const dir = tmpDir('kbsp-worker-');
+  const worker = await createWorker({ dir, SQL, endpoints: mock.endpoints, ...(now ? { now } : {}) });
+  const creds = await (await fetch(url + '/pair', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: (await desk.client.newPairingCode()).code, name: 'KBSP Sync server' }) })).json();
+  await worker.setCredentials(creds);
+  let closed = false;
+  const done = async () => { if (closed) return; closed = true; await worker.stop(); await srv.close(); };
+  open.push(done);
+  return { srv, url, desk, phone, worker, dir, done };
+}
+
+// Instagram connected on the computer, a thread with someone who wrote `ago` ms ago, on the phone too.
+async function withThread(s, { username = 'nate.k', ago = HOUR } = {}) {
+  mock.state.dm.incoming(username, 'Are you free Saturday?', { at: Date.now() - ago });
+  await connectInstagram(s.desk.ctx, mock.state.fb.token);
+  await syncInstagramMessages(s.desk.ctx, { notify: false });
+  await s.desk.client.syncOnce();
+  await s.phone.client.syncOnce();
+  return s.phone.store.list('ig_threads', { where: { username } })[0];
+}
+
+// A contract on the computer, Documenso connected there, all synced.
+async function withContract(s) {
+  const { store } = s.desk;
+  const png = fs.readFileSync(new URL('../support/signature.txt', import.meta.url), 'utf8').trim();
+  store.setSetting('business', { ...store.getSetting('business'), signatureImage: png });
+  const client = store.save('clients', { name: 'Nathan', email: 'nathan@example.com' });
+  const pkg = store.list('packages').find((p) => p.type === 'proposal');
+  const job = store.save('jobs', { client_id: client.id, type: 'proposal', stage: 'quoted', shoot_date: addDays(today(), 5), start_time: '16:30', coverage_minutes: 60, location_name: 'Bolsa Chica', package_id: pkg.id });
+  syncJob(store, job.id);
+  const c = createContract(store, store.get('jobs', job.id), 'proposal');
+  await documenso.saveConfig(s.desk.ctx, { apiKey: mock.state.documenso.token, baseUrl: mock.documensoBase });
+  await s.desk.client.syncOnce();
+  return c;
+}
+
+const handOver = async (s, name) => s.worker.setService(name, await serviceSecrets(s.desk.ctx, name));
+
+test('phone reply is sent once and comes back as sent', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Yes! Sunset is 4:48.' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const after = s.phone.store.get('service_requests', req.id);
+  assert.equal(after.status, 'sent');
+  assert.ok(after.result.messageId);
+  assert.ok(after.done_at);
+  assert.equal(requestView(s.phone.store, after).label, 'Sent');
+  assert.deepEqual(mock.state.dm.sent.map((m) => m.text), ['Yes! Sunset is 4:48.']);
+  assert.ok(s.phone.store.list('ig_messages', { where: { thread_id: th.id } }).some((m) => m.from_me && m.text === 'Yes! Sunset is 4:48.'), 'the reply shows in the thread');
+  await s.worker.tick();
+  await s.worker.tick();
+  assert.equal(mock.state.dm.sent.length, 1);
+  await s.done();
+});
+
+test('phone clock ahead never sends twice', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  s.phone.store.clock = () => Date.now() + 4 * 60000;
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'From the future' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.worker.tick();
+  assert.equal(mock.state.dm.sent.length, 1);
+  await s.phone.client.syncOnce();
+  assert.equal(s.phone.store.get('service_requests', req.id).status, 'sent');
+  await s.worker.tick();
+  assert.equal(mock.state.dm.sent.length, 1);
+  await s.done();
+});
+
+test('interrupted send becomes unknown', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Lost in the restart' });
+  await s.phone.client.syncOnce();
+  // the worker pulled it and marked it sending, then the container stopped
+  const ctx = s.worker.ctx;
+  await new SyncClient(ctx).syncOnce();
+  ctx.store.patch('service_requests', req.id, { status: 'sending' });
+  await new SyncClient(ctx).syncOnce();
+  await s.worker.stop();
+
+  const again = await createWorker({ dir: s.dir, SQL, endpoints: mock.endpoints });
+  open.push(() => again.stop());
+  assert.equal(again.ctx.store.get('service_requests', req.id).status, 'sending');
+  await again.start(s.url);
+  await again.tick();
+  await s.phone.client.syncOnce();
+  const after = s.phone.store.get('service_requests', req.id);
+  assert.equal(after.status, 'unknown');
+  assert.equal(after.error, 'May have been sent: check Instagram before trying again.');
+  assert.equal(requestView(s.phone.store, after).label, 'May have been sent: check Instagram before trying again.');
+  assert.equal(mock.state.dm.sent.length, 0);
+  await again.stop();
+  await s.done();
+});
+
+test('window closed while queued', async () => {
+  const s = await studio();
+  const th = await withThread(s, { username: 'maya.r', ago: 25 * HOUR });
+  await handOver(s, 'instagram');
+  await s.worker.start(s.url);
+  const req = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Sorry, just saw this!' });
+  await s.phone.client.syncOnce();
+  mock.state.fb.calls.length = 0;
+  await s.worker.tick();
+  assert.ok(mock.state.fb.calls.some((c) => /\/conversations$/.test(c)), 'a fresh DM check first');
+  await s.phone.client.syncOnce();
+  const after = s.phone.store.get('service_requests', req.id);
+  assert.equal(after.status, 'failed');
+  assert.equal(after.error, WINDOW);
+  assert.equal(requestView(s.phone.store, after).label, `Not sent: ${WINDOW}`);
+  assert.equal(mock.state.dm.sent.length, 0);
+  await s.done();
+});
+
+test('service off fails at once', async () => {
+  const s = await studio();
+  await s.worker.start(s.url);
+  const a = queueRequest(s.phone.store, 'ig_reply', { thread_id: 'th_x', text: 'hi' });
+  const b = queueRequest(s.phone.store, 'esign_send', { contract_id: 'c_x', email: 'a@b.co', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const ra = s.phone.store.get('service_requests', a.id), rb = s.phone.store.get('service_requests', b.id);
+  assert.deepEqual([ra.status, ra.error], ['failed', 'Turn on Instagram replies in Settings → Sync on the computer.']);
+  assert.deepEqual([rb.status, rb.error], ['failed', 'Turn on E-signing in Settings → Sync on the computer.']);
+  assert.deepEqual(serverServices(s.phone.store), { instagram: { on: false }, esign: { on: false } });
+  await s.done();
+});
+
+test('contract sent with the exact bytes kept on the server', async () => {
+  const s = await studio();
+  const c = await withContract(s);
+  const { store } = s.desk;
+  await handOver(s, 'esign');
+  // a synced address pointing elsewhere is not used
+  store.setSetting('integration.documenso', { ...store.getSetting('integration.documenso'), baseUrl: 'http://127.0.0.1:9' });
+  await s.desk.client.syncOnce();
+  await s.worker.start(s.url);
+  await s.phone.client.syncOnce();
+  const req = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: true });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  const r = s.phone.store.get('service_requests', req.id);
+  assert.equal(r.status, 'sent', r.error);
+  assert.match(r.result.link, /^https:\/\/sign\.test\/sign\//);
+  const copy = s.worker.sentCopy(c.id);
+  assert.equal(copy.fileName, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  assert.deepEqual(Buffer.from(copy.bytes), Buffer.from(mock.state.documenso.lastFile.bytes));
+  const onPhone = s.phone.store.get('contracts', c.id);
+  assert.equal(onPhone.sent_copy_on_server, 1);
+  assert.equal(onPhone.pdf_path, null);
+  assert.equal(onPhone.esign_link, r.result.link);
+  assert.equal(s.worker.sentCopy('../secrets'), null);
+  const svc = serverServices(s.phone.store).esign;
+  assert.deepEqual([svc.on, svc.provider, svc.baseUrl, svc.fingerprint], [true, 'documenso', mock.documensoBase, await localFingerprint(s.desk.ctx, 'esign')]);
+  // a computer fetched it and cleared the flag: the server lets its copy go
+  await s.desk.client.syncOnce();
+  store.patch('contracts', c.id, { sent_copy_on_server: 0, pdf_path: 'Clients/x.pdf' });
+  await s.desk.client.syncOnce();
+  await s.worker.tick();
+  assert.equal(s.worker.sentCopy(c.id), null);
+  assert.deepEqual(fs.readdirSync(path.join(s.dir, 'files', 'contracts')), []);
+  await s.done();
+});
+
+test('new DMs arrive with checkedAt written', async () => {
+  let t = Date.now();
+  const s = await studio({ now: () => t });
+  await withThread(s);
+  await handOver(s, 'instagram');
+  mock.state.dm.incoming('sam.photo', 'Do you shoot elopements?');
+  await s.worker.start(s.url);
+  await s.phone.client.syncOnce();
+  const sam = s.phone.store.list('ig_threads', { where: { username: 'sam.photo' } })[0];
+  assert.equal(sam.last_text, 'Do you shoot elopements?');
+  const ig = serverServices(s.phone.store).instagram;
+  assert.equal(ig.on, true);
+  assert.ok(ig.checkedAt && ig.since);
+  assert.equal(ig.lastError, null);
+  assert.equal(ig.fingerprint, await localFingerprint(s.desk.ctx, 'instagram'));
+  assert.equal(serverChecksDms(s.phone.store), true);
+  assert.ok(!JSON.stringify(s.phone.store.getSetting('server.services')).includes(mock.state.fb.token), 'no key in synced data');
+  // not again within two minutes; again after
+  mock.state.fb.calls.length = 0;
+  t += 60000;
+  await s.worker.tick();
+  assert.ok(!mock.state.fb.calls.some((c) => /\/conversations$/.test(c)));
+  t += 61000;
+  await s.worker.tick();
+  assert.ok(mock.state.fb.calls.some((c) => /\/conversations$/.test(c)));
+  await s.phone.client.syncOnce();
+  assert.equal(serverServices(s.phone.store).instagram.checkedAt, new Date(t).toISOString());
+  // the token stops working: the error is shown, and the check isn't marked fresh
+  mock.state.fb.revoked = true;
+  t += 121000;
+  await s.worker.tick();
+  mock.state.fb.revoked = false;
+  await s.phone.client.syncOnce();
+  const bad = serverServices(s.phone.store).instagram;
+  assert.match(bad.lastError, /stopped working/);
+  assert.equal(bad.checkedAt, new Date(t - 121000).toISOString());
+  await s.done();
+});
+
+test('keys handed over are used and removed', async () => {
+  const s = await studio();
+  const th = await withThread(s);
+  await assert.rejects(s.worker.setService('instagram', { secrets: { 'sync-token': 'x' }, settings: {} }), /instagram_token/);
+  await assert.rejects(s.worker.setService('esign', { secrets: { documenso_api_token: 'x' }, settings: { provider: 'documenso' } }), /address/);
+  await assert.rejects(s.worker.setService('photos', { secrets: {}, settings: {} }), /Unknown service/);
+  await handOver(s, 'instagram');
+  const secrets = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'secrets.json'), 'utf8'));
+  const services = () => JSON.parse(fs.readFileSync(path.join(s.dir, 'services.json'), 'utf8'));
+  assert.ok(secrets().instagram_token);
+  assert.equal(services().instagram.on, true);
+  assert.equal((fs.statSync(path.join(s.dir, 'secrets.json')).mode & 0o777).toString(8), '600');
+  await s.worker.start(s.url);
+  const first = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'With the key' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  assert.equal(mock.state.dm.sent.length, 1);
+
+  await s.worker.removeService('instagram');
+  assert.equal(secrets().instagram_token, undefined);
+  assert.equal(services().instagram.on, false);
+  const second = queueRequest(s.phone.store, 'ig_reply', { thread_id: th.id, text: 'Without it' });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  assert.equal(s.phone.store.get('service_requests', first.id).status, 'sent');
+  const r = s.phone.store.get('service_requests', second.id);
+  assert.deepEqual([r.status, r.error], ['failed', 'Turn on Instagram replies in Settings → Sync on the computer.']);
+  assert.equal(mock.state.dm.sent.length, 1);
+  assert.deepEqual(serverServices(s.phone.store).instagram, { on: false });
+  assert.equal(await s.worker.credentials().then((c) => !!c.token && c.deviceId.startsWith('dev_')), true);
+  await s.done();
+});
+
+test('a sent copy that can\'t be kept still marks the contract sent', async () => {
+  const s = await studio();
+  const c = await withContract(s);
+  await handOver(s, 'esign');
+  fs.mkdirSync(path.join(s.dir, 'files'), { recursive: true });
+  fs.writeFileSync(path.join(s.dir, 'files', 'contracts'), 'in the way');
+  await s.worker.start(s.url);
+  await s.phone.client.syncOnce();
+  const req = queueRequest(s.phone.store, 'esign_send', { contract_id: c.id, email: 'nathan@example.com', send_email: false });
+  await s.phone.client.syncOnce();
+  await s.worker.tick();
+  await s.phone.client.syncOnce();
+  assert.equal(s.phone.store.get('service_requests', req.id).status, 'sent');
+  const onPhone = s.phone.store.get('contracts', c.id);
+  assert.equal(onPhone.sent_copy_on_server, 1);
+  assert.ok(onPhone.esign_link);
+  assert.equal(s.worker.sentCopy(c.id), null);
+  assert.match(serverServices(s.phone.store).esign.lastError, /^Couldn't keep the sent contract on the server: /);
+  await s.done();
+});
