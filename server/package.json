@@ -1,0 +1,8 @@
+{
+  "name": "kbsp-sync",
+  "private": true,
+  "type": "module",
+  "description": "KBSP Studio sync service",
+  "scripts": { "start": "node index.js" },
+  "engines": { "node": ">=22.13" }
+}
