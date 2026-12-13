@@ -221,6 +221,9 @@ test('library: folder found by date and name, renaming files, backup copy, not e
   const { ctx, host, store, volumes, root } = await setup();
   const backup = path.join(tmpDir('kbsp-backup-'), 'Backup');
   await saveLibrary(ctx, { root, backup });
+  // set up the week of the shoot (the folders in the test library are from December 2026), so its
+  // folder is looked for whatever today's date is
+  setPhotoPrefs(store, { enabledAt: '2026-12-01T12:00:00.000Z' });
   const client = store.save('clients', { name: 'Maya Rivera' });
   const job = store.save('jobs', { client_id: client.id, type: 'family', stage: 'booked', shoot_date: '2026-12-05' });
   // "4. MAYA FAMILY PICS (12.05.26)" isn't exactly the pattern, but it has her name and the date
