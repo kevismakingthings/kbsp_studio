@@ -72,7 +72,8 @@ Kev picked 1.
 A new synced table, `service_requests`: `kind` (`ig_reply` | `esign_send`), `payload` (json), `status` (`queued` | `sending` | `sent` | `failed` | `unknown`), `error` (text), `result` (json), `device` (who asked), `done_at`.
 
 - `ig_reply` payload: `{ thread_id, text }`. Result: the id of the saved `ig_messages` row.
-- `esign_send` payload: `{ contract_id, email | null, send_email }`. The contract is read as it is when the server sends it.
+- `esign_send` payload: `{ contract_id, email | null, send_email }`. The contract is read as it is when the server sends it. Result: `{ link, ownerLink }`.
+- No saved signature (builder's call, confirmed with the reviewer): as on the computer, Kev is then the first signer. The phone shows **Sign it first** (opens `ownerLink`) next to "Sent"; Documenso / DocuSeal also emails him.
 - Requests are records like any other, so an older app version simply ignores them.
 - The phone shows the request's state next to the bubble / contract. **Try again** on a `failed` or `unknown` request makes a new request (the old one stays as history).
 
@@ -90,7 +91,7 @@ A new synced table, `service_requests`: `kind` (`ig_reply` | `esign_send`), `pay
 ### Handing keys to the server
 
 - New endpoints, both requiring a device token **and** the server password (rate limited like `/devices`):
-  - `PUT /services/<instagram|esign>` `{ password, secrets }`: store the secrets, mark the service on.
+  - `PUT /services/<instagram|esign>` `{ password, secrets, settings }`: store the secrets, mark the service on. For e-signing, `settings` carries the provider and its address; the worker uses **these**, not the synced settings, so a paired device can't point the server's key at another host (builder's call, from the review). Changing the address on the computer while the switch is on shows "Turn the switch off and on to update the server".
   - `DELETE /services/<name>` `{ password }`: remove its secrets, mark it off.
 - The computer's switch reads the secrets from its keychain (`instagram_token`; the current e-sign provider's key) and sends them. If the computer later reconnects Instagram or e-signing with a new key, it shows "The server still has the old key: turn the switch off and on" (or re-sends it automatically when the switch is on and the server password was remembered; builder's choice, but the password must not be stored).
 - If the server's copy of an Instagram token stops working, the error shows in `server.services.instagram.lastError`, on the computer's switch and next to the failed reply on the phone.
