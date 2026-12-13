@@ -28,6 +28,13 @@ export class Store extends Emitter {
     this.batchTables = new Set();
     this.saving = Promise.resolve();
     this.saveError = null;
+    this.clock = () => Date.now(); // this device's clock
+    this.clockOffsetMs = 0; // correction learned from the sync server
+  }
+
+  // The time written into updated_at: this device's clock, corrected by the sync server's.
+  stamp() {
+    return new Date(this.clock() + (this.clockOffsetMs || 0)).toISOString();
   }
 
   async open() {
@@ -123,7 +130,7 @@ export class Store extends Emitter {
     this.checkTable(table);
     this.assertWritable();
     const cols = TABLES[table];
-    const now = nowIso();
+    const now = this.stamp();
     const id = row.id || newId();
     const existing = row.id ? this.all(`SELECT id, created_at FROM ${table} WHERE id = ?`, [id])[0] : null;
     const data = {
@@ -164,7 +171,7 @@ export class Store extends Emitter {
     this.checkTable(table);
     this.assertWritable();
     this.run(`DELETE FROM ${table} WHERE id = ?`, [id]);
-    if (!fromSync) this.queueSync(table, id, nowIso());
+    if (!fromSync) this.queueSync(table, id, this.stamp());
     if (table !== 'tombstones' && table !== 'notifications_sent') {
       const now = nowIso();
       this.run('INSERT OR REPLACE INTO tombstones (id, created_at, updated_at, table_name, entity_id, at) VALUES (?,?,?,?,?,?)',
