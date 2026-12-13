@@ -14,7 +14,8 @@ import { serviceSecrets, localFingerprint } from '../../src/core/serverkeys.js';
 import { connectInstagram } from '../../src/core/integrations/instagram.js';
 import { documenso } from '../../src/core/integrations/documenso.js';
 import { checkAllPending } from '../../src/core/integrations/esign.js';
-import { createContract } from '../../src/core/contracts.js';
+import { createContract, contractFileName } from '../../src/core/contracts.js';
+import { getBusiness } from '../../src/core/seed.js';
 import { queueRequest } from '../../src/core/requests.js';
 import { syncJob } from '../../src/core/automation.js';
 import { jobFolder } from '../../src/core/datafolder.js';
@@ -271,13 +272,18 @@ test('handing keys over and taking them back', async () => {
   await s.srv.worker.tick();
   await desk.client.syncOnce();
   assert.deepEqual(serverServices(desk.store).instagram, { on: false });
-  // the server password is never kept on the computer
-  const kept = fs.readdirSync(desk.configDir).map((f) => fs.readFileSync(path.join(desk.configDir, f), 'utf8')).join('\n');
-  assert.ok(!kept.includes(PASSWORD));
+  // the server password is never kept on the computer: not in its settings, keys or data folder
+  await desk.store.flush();
+  const files = (dir) => fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, String(f))).filter((f) => fs.statSync(f).isFile());
+  const all = [...files(desk.configDir), ...files(desk.dataDir)];
+  assert.ok(all.some((f) => f.endsWith('studio.db')), 'the database is checked too');
+  for (const f of all) assert.ok(!fs.readFileSync(f).includes(Buffer.from(PASSWORD)), f);
   await s.srv.close();
 });
 
-test('sent copy saved before the signature check', async () => {
+// A contract made on the computer, sent from the phone by the server's worker, signed by the
+// client before this computer fetched the sent copy.
+async function signedFromPhone() {
   const s = await serverWithWorker();
   const { desk } = s;
   const { store } = desk;
@@ -304,10 +310,15 @@ test('sent copy saved before the signature check', async () => {
   assert.equal(waiting.pdf_path, null);
   // the client signs before this computer ever saw the sent copy
   mock.state.documenso.complete(waiting.esign_id);
+  const dir = jobFolder(store.get('clients', client.id), store.get('jobs', job.id));
+  return { s, desk, store, c, dir };
+}
+
+test('sent copy saved before the signature check', async () => {
+  const { s, desk, store, c, dir } = await signedFromPhone();
   // one pass of syncIntegrations: sent copies first, then the signature check
   assert.equal(await fetchSentCopies(desk.ctx, desk.client), 1);
   await checkAllPending(desk.ctx);
-  const dir = jobFolder(store.get('clients', client.id), store.get('jobs', job.id));
   const after = store.get('contracts', c.id);
   assert.equal(after.pdf_path, `${dir}/KBSP_CONTRACT_NATHAN_PROPOSAL.pdf`);
   assert.ok(!after.sent_copy_on_server);
@@ -320,6 +331,25 @@ test('sent copy saved before the signature check', async () => {
   await desk.client.syncOnce();
   await s.srv.worker.tick();
   assert.equal(s.srv.worker.sentCopy(c.id), null);
+  await s.srv.close();
+});
+
+test('signed before the sent copy could be fetched: both still share a name', async () => {
+  const { s, desk, store, c, dir } = await signedFromPhone();
+  const name = contractFileName(store.get('contracts', c.id).data, getBusiness(store));
+  assert.equal(name, 'KBSP_CONTRACT_NATHAN_PROPOSAL.pdf');
+  // the server can't be reached for the file, but the signature check goes ahead
+  assert.equal(await fetchSentCopies(desk.ctx, { fetchFile: async () => { throw new Error('Network error: timed out'); } }), 0);
+  await checkAllPending(desk.ctx);
+  const signed = store.get('contracts', c.id);
+  assert.equal(signed.signed_pdf_path, `${dir}/KBSP_CONTRACT_NATHAN_PROPOSAL_SIGNED.pdf`);
+  assert.equal(signed.sent_copy_on_server, 1);
+  // later the sent copy arrives beside it
+  assert.equal(await fetchSentCopies(desk.ctx, desk.client), 1);
+  const after = store.get('contracts', c.id);
+  assert.equal(after.pdf_path, `${dir}/${name}`);
+  assert.deepEqual(fs.readFileSync(path.join(desk.dataDir, after.pdf_path)), Buffer.from(mock.state.documenso.lastFile.bytes));
+  assert.ok(fs.existsSync(path.join(desk.dataDir, after.signed_pdf_path)));
   await s.srv.close();
 });
 
@@ -351,4 +381,12 @@ test('fetchSentCopies does nothing without a flag', async () => {
   assert.ok(!done.sent_copy_on_server);
   assert.match(done.pdf_path, /^Clients\/Ana\/.+\/Ana – Contract\.pdf$/);
   assert.deepEqual(new Uint8Array(fs.readFileSync(path.join(desk.dataDir, done.pdf_path))), bytes);
+  // its job was deleted: nowhere to save it, so the flag is cleared (once) and the server is not asked
+  const orphanJob = store.save('jobs', { client_id: store.list('clients')[0].id, type: 'proposal', stage: 'quoted' });
+  const orphan = store.save('contracts', { job_id: orphanJob.id, pdf_path: null, sent_copy_on_server: 1 });
+  store.remove('jobs', orphanJob.id);
+  calls.length = 0;
+  assert.equal(await fetchSentCopies(desk.ctx, fake(() => ({ bytes, fileName: 'x.pdf' }))), 2, 'the two left waiting are saved this time');
+  assert.deepEqual(calls.sort(), [gone.id, broken.id].map((id) => `/files/contracts/${id}`).sort(), 'the orphan is not asked for');
+  assert.ok(!store.get('contracts', orphan.id).sent_copy_on_server);
 });

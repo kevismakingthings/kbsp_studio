@@ -12,7 +12,7 @@
 //   fetch(ctx, id, { download }) -> { status, completedAt, signedPdf?, auditPdf? }
 // Everything else (rendering the PDF, updating the job, saving files) happens here.
 import { IntegrationError, getIntegration, setIntegration } from './context.js';
-import { renderContractPdf } from '../contracts.js';
+import { renderContractPdf, contractFileName } from '../contracts.js';
 import { getBusiness } from '../seed.js';
 import { jobFolder, writeDoc } from '../datafolder.js';
 import { logActivity, syncJob } from '../automation.js';
@@ -96,7 +96,9 @@ export async function checkSignature(ctx, contractId) {
   const client = store.get('clients', job.client_id);
   const dir = jobFolder(client, job);
   if (r.signedPdf) {
-    const name = `${(c.pdf_path || 'CONTRACT.pdf').split('/').pop().replace(/\.pdf$/i, '')}_SIGNED.pdf`;
+    // no sent copy here yet (the server sent it and it hasn't been fetched): the name it will get
+    const sentName = c.pdf_path ? c.pdf_path.split('/').pop() : sentCopyName(store, c);
+    const name = `${sentName.replace(/\.pdf$/i, '')}_SIGNED.pdf`;
     patch.signed_pdf_path = await writeDoc(host, dir, name, r.signedPdf);
   }
   if (r.auditPdf) await writeDoc(host, dir, 'Signature audit log.pdf', r.auditPdf);
@@ -107,6 +109,11 @@ export async function checkSignature(ctx, contractId) {
     syncJob(store, job.id);
   });
   return r.status;
+}
+
+// The name sendForSignature gives the sent copy.
+function sentCopyName(store, c) {
+  try { return contractFileName(c.data, getBusiness(store)); } catch { return 'CONTRACT.pdf'; }
 }
 
 // Called every sync: check each contract that is out for signature.
