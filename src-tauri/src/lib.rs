@@ -10,7 +10,12 @@
 //   * a one-shot local web server for Google sign-in (OAuth loopback redirect)
 //   * opening files, folders and links with the system apps
 //   * the photo library: memory cards, folders for each client, verified imports (photos.rs)
+//
+// The Android app is built from the same crate. There, the keychain, the Google sign-in listener and
+// the photo library are left out (cfg(desktop)); secrets live in a private file in the app's folder.
+#![cfg_attr(mobile, allow(dead_code, unused_imports))]
 
+#[cfg(desktop)]
 mod photos;
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -35,7 +40,9 @@ pub(crate) struct AppState {
     oauth_listeners: Mutex<HashMap<u16, TcpListener>>,
     oauth_cancelled: Mutex<HashSet<u16>>,
     secrets: Mutex<Option<SecretStore>>,
+    #[cfg(desktop)]
     imports: Mutex<HashMap<String, std::sync::Arc<photos::ImportJob>>>,
+    #[cfg(desktop)]
     picked_sources: Mutex<Vec<PathBuf>>,
 }
 
@@ -107,6 +114,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> R<()> {
 #[tauri::command]
 fn app_info(app: tauri::AppHandle, state: State<AppState>) -> R<Value> {
     let home = dirs::home_dir().unwrap_or_default();
+    // On the phone the studio lives in the app's own private folder.
+    #[cfg(mobile)]
+    let default_data = app.path().app_data_dir().map_err(err)?.join("studio");
+    #[cfg(desktop)]
+    let default_data = home.join("KBSP Studio");
     Ok(json!({
         "hostname": gethostname::gethostname().to_string_lossy(),
         "pid": std::process::id(),
@@ -117,7 +129,7 @@ fn app_info(app: tauri::AppHandle, state: State<AppState>) -> R<Value> {
         "bundleType": tauri::utils::platform::bundle_type().map(|b| format!("{b:?}").to_lowercase()),
         "configDir": state.config_dir.to_string_lossy(),
         "homeDir": home.to_string_lossy(),
-        "defaultDataDir": home.join("KBSP Studio").to_string_lossy(),
+        "defaultDataDir": default_data.to_string_lossy(),
     }))
 }
 
@@ -386,12 +398,14 @@ fn secrets_file(state: &State<AppState>) -> PathBuf {
     state.config_dir.join("secrets.json")
 }
 
+#[cfg(desktop)]
 fn keyring_entry() -> Option<keyring::Entry> {
     keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).ok()
 }
 
 fn load_secrets(state: &State<AppState>) -> SecretStore {
     let force_file = std::env::var("KBSP_SECRETS").map(|v| v == "file").unwrap_or(false);
+    #[cfg(desktop)]
     if !force_file {
         if let Some(entry) = keyring_entry() {
             match entry.get_password() {
@@ -424,6 +438,7 @@ fn read_secrets_file(state: &State<AppState>) -> serde_json::Map<String, Value> 
 
 fn persist_secrets(state: &State<AppState>, store: &mut SecretStore) -> R<()> {
     let text = serde_json::to_string(&Value::Object(store.values.clone())).map_err(err)?;
+    #[cfg(desktop)]
     if store.backend == "keychain" {
         if let Some(entry) = keyring_entry() {
             if entry.set_password(&text).is_ok() {
@@ -481,6 +496,7 @@ fn secrets_backend(state: State<AppState>) -> R<String> {
 
 // ---------------------------------------------------------------- OAuth loopback
 
+#[cfg(desktop)]
 #[tauri::command]
 fn oauth_start(state: State<AppState>) -> R<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(err)?;
@@ -490,6 +506,7 @@ fn oauth_start(state: State<AppState>) -> R<u16> {
     Ok(port)
 }
 
+#[cfg(desktop)]
 fn respond(mut stream: &TcpStream, status: &str, body: &str) {
     let _ = write!(
         stream,
@@ -501,6 +518,7 @@ fn respond(mut stream: &TcpStream, status: &str, body: &str) {
 
 /// Wait for the browser to come back to http://127.0.0.1:<port>/... and return the request path
 /// (with its ?code=…&state=… query).
+#[cfg(desktop)]
 #[tauri::command]
 async fn oauth_wait(app: tauri::AppHandle, port: u16, timeout_ms: Option<u64>) -> R<String> {
     let listener = {
@@ -557,6 +575,7 @@ async fn oauth_wait(app: tauri::AppHandle, port: u16, timeout_ms: Option<u64>) -
     .map_err(err)?
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn oauth_cancel(state: State<AppState>, port: u16) -> R<()> {
     if state.oauth_listeners.lock().unwrap().remove(&port).is_none() {
@@ -569,18 +588,23 @@ fn oauth_cancel(state: State<AppState>, port: u16) -> R<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init());
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let config_dir = match std::env::var("KBSP_CONFIG_DIR") {
                 Ok(d) if !d.is_empty() => PathBuf::from(d),
@@ -589,8 +613,9 @@ pub fn run() {
             fs::create_dir_all(&config_dir)?;
             app.manage(AppState { config_dir, ..Default::default() });
             Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
+        });
+    #[cfg(desktop)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
             app_info,
             config_get,
             config_set,
@@ -632,7 +657,37 @@ pub fn run() {
             photos::photos_copy_start,
             photos::photos_copy_status,
             photos::photos_copy_cancel,
-        ])
+        ]);
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+            app_info,
+            config_get,
+            config_set,
+            data_dir_set,
+            fs_read,
+            fs_read_text,
+            fs_write,
+            fs_write_text,
+            fs_stat,
+            fs_list,
+            fs_copy,
+            fs_rename,
+            fs_remove,
+            fs_mkdir,
+            fs_import,
+            fs_read_picked,
+            fs_write_picked,
+            fs_abs,
+            open_path,
+            reveal_path,
+            open_url,
+            http_request,
+            secret_get,
+            secret_set,
+            secret_delete,
+            secrets_backend,
+        ]);
+    builder
         .run(tauri::generate_context!())
         .expect("error while running KBSP Studio");
 }

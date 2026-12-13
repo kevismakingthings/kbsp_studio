@@ -1,6 +1,7 @@
 // The app's view of the native side. Everything that touches the disk, the network, the keychain
 // or the OS goes through this object, so the same app code runs:
 //   * inside Tauri (adapter: ./tauri.js -> Rust commands in src-tauri/src/lib.rs)
+//   * in the Android app (adapter: ./tauri-mobile.js; no photo library, folder picker or updater)
 //   * in a browser against the test bridge server (adapter: ./bridge.js)
 //   * in node unit tests (adapter: test/support/node-host.js)
 import { b64ToBytes, bytesToB64, textToBytes } from '../core/util.js';
@@ -24,8 +25,10 @@ export function encodeMultipart(parts) {
 
 export function makeHost(adapter) {
   const call = (cmd, args) => adapter.invoke(cmd, args || {});
+  const mobile = !!adapter.mobile;
   return {
     kind: adapter.kind,
+    mobile,
 
     info: () => call('app_info'),
     configGet: () => call('config_get'),
@@ -97,7 +100,7 @@ export function makeHost(adapter) {
 
     // Photo library + memory cards (absolute paths). The native side only writes inside the
     // library/backup/personal folders set in this computer's config ("photos"), and never deletes photos.
-    photos: {
+    photos: mobile ? null : {
       volumes: () => call('photos_volumes'),
       pickSource: () => call('photos_pick_source'),
       disk: (path) => call('photos_disk', { path }),
@@ -113,12 +116,16 @@ export function makeHost(adapter) {
     },
 
     // dialogs + OS integration
-    pickFolder: (opts = {}) => adapter.pickFolder(opts),
+    pickFolder: adapter.pickFolder ? (opts = {}) => adapter.pickFolder(opts) : null,
     pickFile: (opts = {}) => adapter.pickFile(opts),
     pickSave: (opts = {}) => adapter.pickSave(opts),
     notify: (title, body) => adapter.notify(title, body),
     onCloseRequested: (fn) => adapter.onCloseRequested(fn),
     closeWindow: () => adapter.closeWindow(),
+    // Phone: scan a QR code with the camera (null on computers). Share a file from the data folder:
+    // opens it with the system's app chooser.
+    scanQr: adapter.scanQr ? () => adapter.scanQr() : null,
+    share: ({ path }) => (adapter.share ? adapter.share({ path }) : call('open_path', { rel: path })),
 
     // App updates from GitHub releases: { check(), install(onProgress), relaunch() }, or null where
     // the app can't update itself (unit tests).

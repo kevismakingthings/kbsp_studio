@@ -2,8 +2,10 @@ node_modules/
 dist/
 .bridge-config/
 src-tauri/target/
-src-tauri/gen/
+src-tauri/gen/schemas/
 *.key
 *.key.pub.bak
 .env
 .DS_Store
+*.jks
+*.keystore
