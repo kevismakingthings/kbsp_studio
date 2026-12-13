@@ -7,6 +7,8 @@ import { CalendarDays, CheckSquare, Columns3, MessageCircle, Sun, ChevronLeft, P
 import { AppCtx } from '../context.js';
 import { UiProvider, cx } from '../components/ui.jsx';
 import { SyncClient } from '../core/sync/client.js';
+import { localState } from '../core/sync/local.js';
+import { hasWaitingRequests } from '../core/requests.js';
 import { useSyncStatus, syncLabel } from '../views/SyncSettings.jsx';
 import { Pair } from './Pair.jsx';
 import { Today } from './Today.jsx';
@@ -63,6 +65,16 @@ function Shell({ host, session }) {
     document.addEventListener('visibilitychange', onVisible);
     return () => { sync.stop(); document.removeEventListener('visibilitychange', onVisible); };
   }, [sync, paired]);
+
+  // a queued reply or contract is waiting on the server's worker: sync every 3 s until it's done
+  useEffect(() => {
+    if (!paired) return undefined;
+    const t = setInterval(() => {
+      const deviceId = localState(store).deviceId;
+      if (deviceId && hasWaitingRequests(store, deviceId)) sync.syncOnce();
+    }, 3000);
+    return () => clearInterval(t);
+  }, [sync, store, paired]);
 
   const navigate = useCallback((page, id, extra) => {
     if (TAB_IDS.has(page) && !id) { stack.current = []; setRoute({ page }); }
