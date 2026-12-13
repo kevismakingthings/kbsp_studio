@@ -28,6 +28,8 @@ import { reviewsStatus, syncReviews } from './core/integrations/places.js';
 import { checkAllPending } from './core/integrations/esign.js';
 import { haStatus, syncHomeAssistant } from './core/integrations/homeassistant.js';
 import { getIntegration } from './core/integrations/context.js';
+import { SyncClient } from './core/sync/client.js';
+import { useSyncStatus, syncLabel } from './views/SyncSettings.jsx';
 import { useStore } from './context.js';
 import { fmtAgo } from './core/util.js';
 import { Updater } from './core/updates.js';
@@ -84,6 +86,15 @@ function Shell({ host, session }) {
   const ctx = useMemo(() => ({ host, store, config: session.config }), [host, store, session.config]);
   const updater = useMemo(() => new Updater({ host, store, info: session.info || {} }), [host, store, session]);
   useEffect(() => { updater.start(); return () => updater.stop(); }, [updater]);
+  // KBSP Sync (Settings → Sync): only when connected and this window is the one saving
+  const sync = useMemo(() => new SyncClient(ctx), [ctx]);
+  useEffect(() => {
+    if (!store.readOnly) sync.start();
+    const onFocus = () => { if (!store.readOnly) sync.syncOnce(); };
+    window.addEventListener('focus', onFocus);
+    window.__kbsp = { ...(window.__kbsp || {}), sync };
+    return () => { sync.stop(); window.removeEventListener('focus', onFocus); };
+  }, [sync, store]);
   useEffect(() => { window.__kbsp = { ...(window.__kbsp || {}), updater }; }, [updater]);
 
   const navigate = useCallback((page, id, extra) => {
@@ -194,7 +205,7 @@ function Shell({ host, session }) {
     },
   });
 
-  const value = { host, session, store, ctx, navigate, back, route, syncIntegrations, syncing, updater, openQuickAdd: () => setQuickAdd(true), openImport: (o = {}) => setImporting(o) };
+  const value = { host, session, store, ctx, navigate, back, route, syncIntegrations, syncing, updater, sync, openQuickAdd: () => setQuickAdd(true), openImport: (o = {}) => setImporting(o) };
   const page = route.page;
   let body;
   if (page === 'today') body = <Today />;
@@ -227,6 +238,7 @@ function Shell({ host, session }) {
           ))}
           <div className="sidebar-foot">
             <SaveState store={store} />
+            <SyncState sync={sync} onOpen={() => setRoute({ page: 'settings', tab: 'sync' })} />
             <UpdateBadge onOpen={() => setRoute({ page: 'settings', tab: 'updates' })} />
             {session.info?.version && <div className="app-version" title="KBSP Studio version">Version {session.info.version}</div>}
           </div>
@@ -258,6 +270,13 @@ function UnreadBadge() {
   const store = useStore(['ig_threads']);
   const n = unreadCount(store);
   return n ? <span className="nav-badge" aria-label={`${n} unread`}>{n > 99 ? '99+' : n}</span> : null;
+}
+
+function SyncState({ sync, onOpen }) {
+  const s = useSyncStatus(sync);
+  const label = syncLabel(s);
+  if (!label) return null;
+  return <button type="button" className={cx('link sync-state', (s.state === 'offline' || s.state === 'disconnected') && 'bad')} onClick={onOpen} title={s.error || ''}>{label}</button>;
 }
 
 function SaveState({ store }) {

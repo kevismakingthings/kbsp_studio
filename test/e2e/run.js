@@ -10,6 +10,10 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { startBridge } from '../bridge-server.js';
 import { signOnDocumenso } from '../support/documenso-sign.js';
+import { createSyncServer } from '../../server/app.js';
+import { SyncClient } from '../../src/core/sync/client.js';
+import { Session } from '../../src/core/session.js';
+import { nodeHost, loadSql } from '../support/node-host.js';
 
 function loadPlaywright() {
   const tries = [process.cwd() + '/', ...(process.env.NODE_PATH || '').split(':').filter(Boolean).map((p) => p + '/')];
@@ -491,6 +495,59 @@ try {
     const open = await db(`SELECT id FROM tasks WHERE auto_key LIKE 'import:%' AND done_at IS NULL`);
     assert.equal(open.length, 0, 'no import to-do left open');
     if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'job-photos.png') });
+  });
+
+  await step('sync and add a phone', async () => {
+    const PASSWORD = 'e2e sync password';
+    const syncServer = createSyncServer({ dbPath: path.join(tmp('kbsp-e2e-sync-'), 'sync.db'), adminPassword: PASSWORD });
+    const syncUrl = await syncServer.listen(0, '127.0.0.1');
+    try {
+      await nav('Settings');
+      await page.click('.tab:has-text("Sync")');
+      await (await fieldInput('Server address')).fill(syncUrl);
+      await (await fieldInput('Server password')).fill(PASSWORD);
+      await (await fieldInput('Name for this computer')).fill('Studio Mac');
+      await page.locator('.main button', { hasText: /^Connect$/ }).click();
+      await toast('Connected');
+      await page.locator('.pill', { hasText: /^Synced/ }).first().waitFor({ timeout: 15000 });
+
+      await page.click('button:has-text("Add a phone")');
+      const shown = (await page.locator('.pairing-code').innerText()).replace(/\s/g, '');
+      assert.match(shown, /^[A-Z0-9]{8}$/);
+      assert.equal(await page.locator('.pairing canvas').count(), 1);
+
+      // A phone (the shared core in node) pairs with the code shown and pulls everything.
+      const host = nodeHost();
+      const phone = new Session(host, await loadSql());
+      await phone.start();
+      await phone.setup({ dataDir: tmp('kbsp-e2e-phone-'), deviceName: 'Pixel' });
+      const pctx = { host, store: phone.store, config: phone.config };
+      const pclient = new SyncClient(pctx, { pushDelayMs: 10, pullEveryMs: 1e9 });
+      await pclient.pair({ url: syncUrl, code: shown, deviceName: 'Pixel' });
+      const [job] = await db("select j.id from jobs j join clients c on c.id = j.client_id where c.name = 'Nathan Park'");
+      assert.ok(phone.store.get('jobs', job.id), 'the phone has the booking');
+      await page.click('.pairing button:has-text("Done")');
+      await page.locator('.sync-devices li', { hasText: 'Pixel' }).waitFor();
+
+      // An edit on the phone reaches the desktop job page.
+      phone.store.save('jobs', { ...phone.store.get('jobs', job.id), notes: 'Ring box in the left pocket' });
+      await pclient.syncOnce();
+      assert.equal(pclient.status.state, 'ok');
+      await page.evaluate(() => window.__kbsp.sync.syncOnce());
+      const [after] = await db(`select notes from jobs where id = '${job.id}'`);
+      assert.equal(after.notes, 'Ring box in the left pocket');
+
+      // Remove the phone: its next sync is refused.
+      await page.locator('.sync-devices li', { hasText: 'Pixel' }).locator('button:has-text("Remove")').click();
+      await page.click('.modal button:has-text("Remove")');
+      await toast('Pixel removed');
+      await pclient.syncOnce();
+      assert.equal(pclient.status.state, 'disconnected');
+      pclient.stop();
+    } finally {
+      await page.evaluate(() => window.__kbsp.sync.stop());
+      await syncServer.close();
+    }
   });
 
   await step('persists across restart', async () => {

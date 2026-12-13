@@ -3,6 +3,7 @@ import { useApp, useStore } from '../context.js';
 import { Button, Card, Check, Empty, Field, Input, Pill, Select, Tabs, AutoGrow, useUi, useCopy } from '../components/ui.jsx';
 import { TemplateEditor } from './Contracts.jsx';
 import { PhotoSettings } from './Photos.jsx';
+import { SyncSettings } from './SyncSettings.jsx';
 import { GuideLink } from './Help.jsx';
 import { UpdatesCard } from './Updates.jsx';
 import { useCsvExport } from './Payments.jsx';
@@ -22,7 +23,7 @@ import { geocode } from '../core/integrations/weather.js';
 import { getIntegration } from '../core/integrations/context.js';
 import { bytesToB64, bytesToText, fmtAgo, fmtDay } from '../core/util.js';
 
-const TABS = [['business', 'Business'], ['packages', 'Packages'], ['templates', 'Contract templates'], ['snippets', 'Saved replies'], ['defaults', 'Defaults'], ['connections', 'Connections'], ['photos', 'Photos'], ['data', 'Data & backups'], ['updates', 'Updates']];
+const TABS = [['business', 'Business'], ['packages', 'Packages'], ['templates', 'Contract templates'], ['snippets', 'Saved replies'], ['defaults', 'Defaults'], ['connections', 'Connections'], ['photos', 'Photos'], ['sync', 'Sync'], ['data', 'Data & backups'], ['updates', 'Updates']];
 
 export function Settings({ tab: initial }) {
   const [tab, setTab] = useState(initial || 'business');
@@ -38,6 +39,7 @@ export function Settings({ tab: initial }) {
       {tab === 'defaults' && <Defaults />}
       {tab === 'connections' && <Connections />}
       {tab === 'photos' && <PhotoSettings />}
+      {tab === 'sync' && <SyncSettings />}
       {tab === 'data' && <Data />}
       {tab === 'updates' && <UpdatesCard />}
     </div>
