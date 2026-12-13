@@ -18,7 +18,7 @@ import { syncJob, needsYou } from '../../src/core/automation.js';
 import { syncInstagramMessages, sendInstagramMessage, unreadCount, isUnread, markRead, replyWindow, linkClient, messagesStatus, isoTime } from '../../src/core/integrations/igmessages.js';
 import { createContract } from '../../src/core/contracts.js';
 import { addDays, today } from '../../src/core/util.js';
-import { serviceSecrets, localFingerprint } from '../../src/core/serverkeys.js';
+import { serviceSecrets, localFingerprint, serverKeyStale } from '../../src/core/serverkeys.js';
 import { fingerprint } from '../../src/core/services.js';
 
 let mock;
@@ -485,4 +485,31 @@ test('serviceSecrets for esign names the provider and address', async () => {
   await ctx.host.secretSet('instagram_token', JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }));
   const ig = await serviceSecrets(ctx, 'instagram');
   assert.deepEqual(ig, { secrets: { instagram_token: JSON.stringify({ access_token: 'IGabc', kind: 'instagram' }) }, settings: {} });
+});
+
+test('serverKeyStale: only when the server has a different key, and not for IG tokens', async () => {
+  const { ctx } = await setup();
+  const { store, host } = ctx;
+  const publish = async (svc) => store.setSetting('server.services', svc);
+  await documenso.saveConfig(ctx, { apiKey: 'api_KEY', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false, 'the server publishes nothing');
+  await publish({ esign: { on: true, fingerprint: await localFingerprint(ctx, 'esign') } });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false);
+  await documenso.saveConfig(ctx, { apiKey: 'api_NEW', baseUrl: mock.documensoBase });
+  assert.equal(await serverKeyStale(ctx, 'esign'), true);
+  await publish({ esign: { on: false } });
+  assert.equal(await serverKeyStale(ctx, 'esign'), false, 'no fingerprint published');
+  // Instagram: a Facebook-login token handed over, then a different one here
+  await host.secretSet('instagram_token', { kind: 'unified', access_token: 'EAAold', ig_id: '1784' });
+  await publish({ instagram: { on: true, fingerprint: await localFingerprint(ctx, 'instagram') } });
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
+  await host.secretSet('instagram_token', { kind: 'unified', access_token: 'EAAnew', ig_id: '1784' });
+  assert.equal(await serverKeyStale(ctx, 'instagram'), true);
+  // IG tokens are refreshed on each side on their own: never called stale
+  await host.secretSet('instagram_token', { kind: 'instagram', access_token: 'IGnew' });
+  assert.notEqual(await localFingerprint(ctx, 'instagram'), null);
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
+  // not connected here: nothing to compare
+  await host.secretDelete('instagram_token');
+  assert.equal(await serverKeyStale(ctx, 'instagram'), false);
 });

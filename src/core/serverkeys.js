@@ -1,8 +1,8 @@
 // What a computer hands to the sync server for a service, read from this computer's own keys.
 import { IntegrationError } from './integrations/context.js';
 import { esignProvider } from './integrations/esign.js';
-import { instagramStatus } from './integrations/instagram.js';
-import { SERVICE_LABELS, fingerprint } from './services.js';
+import { instagramStatus, tokenKind } from './integrations/instagram.js';
+import { SERVICE_LABELS, fingerprint, serverServices } from './services.js';
 
 const IG_TOKEN = 'instagram_token';
 
@@ -30,4 +30,17 @@ export async function localFingerprint(ctx, name) {
   } catch {
     return null;
   }
+}
+
+// The server holds a different key than this computer: "Turn the switch off and on to update it."
+// IG tokens are left out: each side refreshes its own copy, so they drift apart on purpose.
+export async function serverKeyStale(ctx, name) {
+  const theirs = (serverServices(ctx.store)[name] || {}).fingerprint;
+  if (!theirs) return false;
+  if (name === 'instagram') {
+    const t = await ctx.host.secretJSON(IG_TOKEN);
+    if (t && tokenKind(t.access_token) === 'instagram') return false;
+  }
+  const mine = await localFingerprint(ctx, name);
+  return !!mine && mine !== theirs;
 }

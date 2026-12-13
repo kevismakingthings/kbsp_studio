@@ -13,11 +13,13 @@ export function serverRuns(store, name) {
   return !!(serverServices(store)[name] || {}).on;
 }
 
-// The server is checking DMs, so a computer can skip its own check.
+// The server is checking DMs, so a computer can skip its own check. A check stamped far in the
+// future (a clock gone wrong) doesn't count, or the computers would stand down for good.
 export function serverChecksDms(store, now = Date.now()) {
   const ig = serverServices(store).instagram;
   if (!ig || !ig.on || !ig.checkedAt) return false;
-  return now - Date.parse(ig.checkedAt) < FRESH_MS;
+  const age = now - Date.parse(ig.checkedAt);
+  return age < FRESH_MS && age > -FRESH_MS;
 }
 
 function sorted(v) {

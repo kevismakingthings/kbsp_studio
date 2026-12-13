@@ -88,6 +88,17 @@ test('serverChecksDms goes stale', async () => {
   assert.equal(SERVICE_LABELS.esign, 'E-signing');
 });
 
+test('serverChecksDms: a checkedAt far in the future is stale', async () => {
+  const store = await openStore();
+  const now = Date.parse('2026-12-10T12:00:00.000Z');
+  store.setSetting('server.services', { instagram: { on: true, checkedAt: new Date(now + 9 * 60000).toISOString() } });
+  assert.equal(serverChecksDms(store, now), true, 'a little ahead: clocks differ a bit');
+  store.setSetting('server.services', { instagram: { on: true, checkedAt: new Date(now + 11 * 60000).toISOString() } });
+  assert.equal(serverChecksDms(store, now), false);
+  store.setSetting('server.services', { instagram: { on: true, checkedAt: 'not a date' } });
+  assert.equal(serverChecksDms(store, now), false);
+});
+
 test('fingerprint is stable and order-independent', async () => {
   const a = await fingerprint({ token: 't', user: 'u' });
   assert.match(a, /^[0-9a-f]{12}$/);
