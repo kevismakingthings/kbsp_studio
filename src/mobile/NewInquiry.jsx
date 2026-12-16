@@ -7,14 +7,13 @@ import { createInquiry } from '../core/inquiry.js';
 import { TYPE_OPTIONS } from '../views/common.jsx';
 
 export function NewInquiry() {
-  const { store, navigate, back } = useApp();
+  const { store, replace } = useApp();
   const { run } = useUi();
   const [f, setF] = useState({ name: '', source: 'Instagram', type: 'proposal', date: '', time: '', contact: '', notes: '' });
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }));
   const save = () => run(() => {
     const { job } = createInquiry(store, f);
-    back();
-    navigate('job', job.id);
+    replace('job', job.id);
   });
   return (
     <div className="m-page">

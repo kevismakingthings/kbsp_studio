@@ -32,7 +32,7 @@ import { getIntegration } from './core/integrations/context.js';
 import { SyncClient } from './core/sync/client.js';
 import { fetchSentCopies } from './core/sync/files.js';
 import { serverChecksDms } from './core/services.js';
-import { useSyncStatus, syncLabel } from './views/SyncSettings.jsx';
+import { useSyncStatus, syncLabel } from './core/sync/status.js';
 import { useStore } from './context.js';
 import { fmtAgo } from './core/util.js';
 import { Updater } from './core/updates.js';

@@ -1,10 +1,10 @@
 // Check a contract on the phone before it goes out: fix the shoot details, line items and deposit,
 // preview the exact PDF, then queue it for the sync server to send for signature.
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
 import { useApp, useStore } from '../context.js';
 import { Empty, Field, Input, useUi } from '../components/ui.jsx';
 import { KBContract } from '../contract/contract-layout.js';
-import { allFields, renderContractPdf } from '../core/contracts.js';
+import { allFields } from '../core/contracts-data.js';
 import { syncJob } from '../core/automation.js';
 import { getBusiness } from '../core/seed.js';
 import { latestRequest, queueRequest, requestView } from '../core/requests.js';
@@ -15,9 +15,14 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 const EDITABLE = new Set(['text', 'date', 'time']);
 
 export function ContractCheck({ id }) {
-  const store = useStore(['contracts', 'clients', 'jobs', 'settings']);
-  const { host, back } = useApp();
+  const store = useStore(['contracts', 'clients', 'jobs', 'settings', 'service_requests']);
+  const { host, back, sync } = useApp();
   const { run, toast } = useUi();
+  const [, bump] = useReducer((x) => x + 1, 0);
+  useEffect(() => {
+    const off = sync?.on?.('synced', bump);
+    return () => { if (typeof off === 'function') off(); };
+  }, [sync]);
   const row = store.get('contracts', id);
   const job = row ? store.get('jobs', row.job_id) : null;
   const client = job ? store.get('clients', job.client_id) : null;
@@ -41,10 +46,12 @@ export function ContractCheck({ id }) {
   const fieldVal = (f) => (data.fields || {})[f.key];
 
   const preview = () => run(async () => {
+    document.activeElement?.blur?.();
+    const { renderContractPdf } = await import('../core/contracts.js');
     const business = getBusiness(store);
     // the same stamp the server's send uses
     const stamp = business.signatureImage ? { signatureImage: business.signatureImage, date: today() } : null;
-    const { bytes, fileName } = renderContractPdf(data, business, { stamp });
+    const { bytes, fileName } = renderContractPdf(store.get('contracts', id).data, business, { stamp });
     const rel = `Phone/Contracts/${fileName}`;
     await host.write(rel, bytes);
     await host.share({ path: rel, title: 'Contract' });
@@ -52,6 +59,7 @@ export function ContractCheck({ id }) {
 
   const send = () => {
     if (busy.current || !canSend) return;
+    document.activeElement?.blur?.();
     const to = email.trim();
     if (mode === 'email' && !/^\S+@\S+$/.test(to)) return toast('Enter the email address to send it to.', { error: true });
     try {

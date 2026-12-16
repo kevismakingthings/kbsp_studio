@@ -81,3 +81,17 @@ test('recognises sync conflict copies', () => {
   for (const n of ['studio (conflicted copy 2026-12-01).db', 'studio.sync-conflict-20261201-120000-ABC.db', 'studio (1).db', "studio (Kevin's MacBook's conflicted copy).db"]) assert.ok(isConflictName(n), n);
   for (const n of ['studio.db', 'studio.lock', 'other.db']) assert.ok(!isConflictName(n), n);
 });
+
+test('mobile session skips desktop folder locking, daily backups, and heartbeat timer', async () => {
+  const SQL = await loadSql();
+  const host = { ...nodeHost({ hostname: 'pixel' }), mobile: true };
+  const s = new Session(host, SQL);
+  assert.equal((await s.start()).state, 'setup');
+  const dir = tmpDir();
+  assert.equal((await s.setup({ dataDir: dir, deviceName: 'Phone' })).state, 'ready');
+  assert.equal(s.timer, null, 'no 60s lock-heartbeat timer on mobile');
+  assert.ok(!fs.existsSync(path.join(dir, 'studio.lock')), 'no studio.lock on mobile');
+  assert.equal((await listBackups(host)).length, 0, 'no daily Backups copy on mobile');
+  assert.ok(fs.existsSync(path.join(dir, 'studio.db')), 'studio.db is created');
+  await s.close();
+});

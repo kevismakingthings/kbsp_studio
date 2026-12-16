@@ -10,7 +10,7 @@ import { StagePill, TypeDot, shootWhen } from '../views/common.jsx';
 import { DirectionsButton, Section } from './common.jsx';
 
 export function Today() {
-  const store = useStore();
+  const store = useStore(['jobs', 'clients', 'contracts', 'payments', 'tasks', 'ig_threads', 'settings']);
   const { navigate } = useApp();
   const t = today();
   const shoots = upcomingShoots(store, { from: t, days: 7 });

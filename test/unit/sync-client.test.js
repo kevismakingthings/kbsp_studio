@@ -225,6 +225,36 @@ test('a phone paired again after being removed keeps the changes it made meanwhi
   await s.srv.close();
 });
 
+test('idle sync polls do not rewrite the SQLite database on disk', async () => {
+  const s = await server();
+  const desk = await device('Mac');
+  await desk.client.connect({ url: s.url, password: PASSWORD, deviceName: 'Mac' });
+  const phone = await pairPhone(desk, s.url);
+  await phone.store.flush();
+  let writes = 0;
+  const origWrite = phone.ctx.host.write;
+  phone.ctx.host.write = async (...args) => { writes++; return origWrite(...args); };
+  const res = await phone.client.syncOnce();
+  assert.deepEqual(res, { pushed: 0, pulled: 0 });
+  assert.equal(phone.client.status.state, 'ok');
+  assert.equal(phone.store.dirty, false, 'idle poll leaves store clean');
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(writes, 0, 'idle poll triggers no disk writes');
+  // pause stops polling/scheduled pushes; resume catches up
+  phone.client.start();
+  await phone.client.syncOnce();
+  phone.client.pause();
+  const callsWhilePaused = phone.net.calls();
+  phone.store.save('clients', { name: 'Saved while paused' });
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(phone.net.calls(), callsWhilePaused, 'paused sync does not push until resumed');
+  phone.client.resume();
+  for (let i = 0; i < 50 && pendingChanges(phone.store).length; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(pendingChanges(phone.store).length, 0, 'resume flushes queued changes');
+  phone.client.stop();
+  await s.srv.close();
+});
+
 // ---- server services: handing keys over, sent copies ----
 let mock;
 test.before(async () => { mock = await startMockApis(); });

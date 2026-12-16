@@ -40,18 +40,23 @@ export class Session extends Emitter {
     const dir = await this.host.setDataDir(this.config.dataDir);
     this.config.dataDir = dir;
     this.me = { hostname: this.info.hostname, device: this.config.deviceName || this.info.hostname, session: this.me?.session || newId() };
-    if (!force) {
+    const folderSync = !this.host.mobile;
+    if (folderSync && !force) {
       const lock = await otherActiveLock(this.host, this.me);
       if (lock) return { state: 'locked', lock };
     }
-    await writeLock(this.host, this.me);
-    this.conflicts = await findConflicts(this.host);
+    if (folderSync) {
+      await writeLock(this.host, this.me);
+      this.conflicts = await findConflicts(this.host);
+    }
     this.store = await new Store(this.host, this.SQL).open();
     seedDatabase(this.store);
     await this.store.flush();
-    await dailyBackup(this.host).catch((e) => console.warn('backup failed', e));
-    this.timer = setInterval(() => this.tick().catch((e) => console.warn(e)), this.heartbeatMs);
-    if (this.timer && this.timer.unref) this.timer.unref(); // node tests: don't keep the process alive
+    if (folderSync) {
+      await dailyBackup(this.host).catch((e) => console.warn('backup failed', e));
+      this.timer = setInterval(() => this.tick().catch((e) => console.warn(e)), this.heartbeatMs);
+      if (this.timer && this.timer.unref) this.timer.unref(); // node tests: don't keep the process alive
+    }
     return { state: 'ready' };
   }
 
@@ -115,7 +120,7 @@ export class Session extends Emitter {
   async close() {
     clearInterval(this.timer);
     if (this.store) await this.store.close();
-    if (this.me && !this.takenOverBy) await releaseLock(this.host, this.me).catch(() => {});
+    if (!this.host.mobile && this.me && !this.takenOverBy) await releaseLock(this.host, this.me).catch(() => {});
     this.store = null;
   }
 

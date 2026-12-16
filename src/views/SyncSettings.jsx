@@ -11,27 +11,9 @@ import { SyncClient } from '../core/sync/client.js';
 import { SERVER_SERVICES, SERVICE_LABELS, serverServices } from '../core/services.js';
 import { serviceSecrets, serverKeyStale } from '../core/serverkeys.js';
 
-export const DEFAULT_SYNC_URL = 'https://shots.kev-bot.me';
+import { DEFAULT_SYNC_URL, useSyncStatus, syncLabel } from '../core/sync/status.js';
 
-export function useSyncStatus(sync) {
-  const [s, setS] = useState(sync ? sync.status : { state: 'off' });
-  useEffect(() => {
-    if (!sync) return undefined;
-    setS(sync.status);
-    const off = sync.on('status', (x) => setS({ ...x }));
-    const t = setInterval(() => setS((x) => ({ ...x })), 30000);
-    return () => { off(); clearInterval(t); };
-  }, [sync]);
-  return s;
-}
-
-export function syncLabel(s) {
-  if (s.state === 'syncing') return 'Syncing…';
-  if (s.state === 'ok') return s.lastSyncAt ? `Synced ${fmtAgo(s.lastSyncAt)}` : 'Synced';
-  if (s.state === 'offline') return 'Sync offline';
-  if (s.state === 'disconnected') return 'Sync disconnected';
-  return null;
-}
+export { DEFAULT_SYNC_URL, useSyncStatus, syncLabel };
 
 export function SyncSettings() {
   const { ctx, sync, session } = useApp();
