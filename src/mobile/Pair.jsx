@@ -3,7 +3,7 @@ import React, { useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { useApp } from '../context.js';
 import { Button, Field, useUi } from '../components/ui.jsx';
-import { DEFAULT_SYNC_URL } from '../views/SyncSettings.jsx';
+import { DEFAULT_SYNC_URL } from '../core/sync/status.js';
 
 // "kbsp-sync:https://shots.kev-bot.me#ABCD2345" (the QR code) -> { url, code }
 export function parsePairingQr(text) {

@@ -33,17 +33,38 @@ use tauri::{Manager, State};
 const KEYRING_SERVICE: &str = "KBSP Studio";
 const KEYRING_USER: &str = "secrets";
 
-#[derive(Default)]
 pub(crate) struct AppState {
     config_dir: PathBuf,
     data_dir: Mutex<Option<PathBuf>>,
     oauth_listeners: Mutex<HashMap<u16, TcpListener>>,
     oauth_cancelled: Mutex<HashSet<u16>>,
     secrets: Mutex<Option<SecretStore>>,
+    http_client: reqwest::Client,
     #[cfg(desktop)]
     imports: Mutex<HashMap<String, std::sync::Arc<photos::ImportJob>>>,
     #[cfg(desktop)]
     picked_sources: Mutex<Vec<PathBuf>>,
+}
+
+impl AppState {
+    fn new(config_dir: PathBuf) -> R<Self> {
+        let http_client = reqwest::Client::builder()
+            .user_agent(concat!("KBSPStudio/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(err)?;
+        Ok(Self {
+            config_dir,
+            data_dir: Mutex::new(None),
+            oauth_listeners: Mutex::new(HashMap::new()),
+            oauth_cancelled: Mutex::new(HashSet::new()),
+            secrets: Mutex::new(None),
+            http_client,
+            #[cfg(desktop)]
+            imports: Mutex::new(HashMap::new()),
+            #[cfg(desktop)]
+            picked_sources: Mutex::new(Vec::new()),
+        })
+    }
 }
 
 pub(crate) type R<T> = Result<T, String>;
@@ -347,18 +368,16 @@ struct HttpReq {
 }
 
 #[tauri::command]
-async fn http_request(req: HttpReq) -> R<Value> {
+async fn http_request(state: State<'_, AppState>, req: HttpReq) -> R<Value> {
     if !(req.url.starts_with("https://") || req.url.starts_with("http://")) {
         return Err("Only http(s) URLs are allowed".into());
     }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(req.timeout_ms.unwrap_or(30_000)))
-        .user_agent(concat!("KBSPStudio/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(err)?;
     let method = reqwest::Method::from_bytes(req.method.as_deref().unwrap_or("GET").to_uppercase().as_bytes())
         .map_err(err)?;
-    let mut rb = client.request(method, &req.url);
+    let mut rb = state
+        .http_client
+        .request(method, &req.url)
+        .timeout(Duration::from_millis(req.timeout_ms.unwrap_or(30_000)));
     for (k, v) in req.headers.unwrap_or_default() {
         rb = rb.header(k, v);
     }
@@ -611,7 +630,7 @@ pub fn run() {
                 _ => app.path().app_config_dir()?,
             };
             fs::create_dir_all(&config_dir)?;
-            app.manage(AppState { config_dir, ..Default::default() });
+            app.manage(AppState::new(config_dir)?);
             Ok(())
         });
     #[cfg(desktop)]

@@ -5,11 +5,10 @@ import React, { useEffect, useReducer, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useApp, useStore } from '../context.js';
 import { Empty, Field, Input, Modal, Select, useUi, cx } from '../components/ui.jsx';
-import { createContract } from '../core/contracts.js';
+import { createContract } from '../core/contracts-data.js';
 import { latestRequest, queueRequest, requestView } from '../core/requests.js';
 import { serverRuns } from '../core/services.js';
 import { activeContract, jobMoney, logActivity, syncJob } from '../core/automation.js';
-import { renderReceiptPdf, receiptFileName } from '../core/receipt.js';
 import { getBusiness } from '../core/seed.js';
 import { PAYMENT_KINDS, typeLabel } from '../core/schema.js';
 import { fmtDay, localDate, money, nowIso, today } from '../core/util.js';
@@ -170,6 +169,7 @@ function Payments({ job, onPay }) {
   const kind = (k) => (PAYMENT_KINDS.find((x) => x.id === k) || { label: k }).label;
   // A receipt made on the phone stays on the phone (the computer makes its own copy in the client's folder).
   const share = (p) => run(async () => {
+    const { renderReceiptPdf, receiptFileName } = await import('../core/receipt.js');
     const client = store.get('clients', job.client_id);
     const business = getBusiness(store);
     const bytes = renderReceiptPdf({ business, client, job, payment: p, summary: jobMoney(store, job) });

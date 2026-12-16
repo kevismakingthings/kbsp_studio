@@ -22,6 +22,8 @@ export class SyncClient extends Emitter {
     this.again = false;
     this.timers = [];
     this.off = null;
+    this.started = false;
+    this.paused = false;
     const st = localState(ctx.store);
     ctx.store.clockOffsetMs = st.clockOffsetMs || 0;
     this.status = SyncClient.configured(ctx)
@@ -35,10 +37,17 @@ export class SyncClient extends Emitter {
 
   get url() { return this.ctx.config && this.ctx.config.sync ? this.ctx.config.sync.url : null; }
 
-  setStatus(patch) {
+  setStatus(patch, { persist = true } = {}) {
     this.status = { ...this.status, ...patch };
-    const keep = { status: this.status.state, error: this.status.error, lastSyncAt: this.status.lastSyncAt };
-    try { setLocalState(this.ctx.store, keep); } catch { /* read-only data folder: status is still shown */ }
+    if (persist && this.status.state !== 'syncing') {
+      const keep = { status: this.status.state, error: this.status.error, lastSyncAt: this.status.lastSyncAt };
+      try {
+        const cur = localState(this.ctx.store);
+        if (cur.status !== keep.status || (cur.error ?? null) !== (keep.error ?? null) || (cur.lastSyncAt ?? null) !== (keep.lastSyncAt ?? null)) {
+          setLocalState(this.ctx.store, keep);
+        }
+      } catch { /* read-only data folder: status is still shown */ }
+    }
     this.emit('status', this.status);
   }
 
@@ -159,7 +168,9 @@ export class SyncClient extends Emitter {
     if (!SyncClient.configured(this.ctx) || this.status.state === 'disconnected') return { pushed: 0, pulled: 0 };
     const { store } = this.ctx;
     let pushed = 0, pulled = 0;
-    this.setStatus({ state: 'syncing' });
+    const prevState = this.status.state;
+    const prevLastSyncAt = this.status.lastSyncAt;
+    this.setStatus({ state: 'syncing' }, { persist: false });
     try {
       let clockFixed = false;
       for (;;) {
@@ -182,10 +193,11 @@ export class SyncClient extends Emitter {
         let res;
         try { res = applyRemote(store, page.records || []); } finally { this.applying = false; }
         pulled += res.applied;
-        setLocalState(store, { cursor: page.next });
+        if (page.next !== since) setLocalState(store, { cursor: page.next });
         if (!page.more) break;
       }
-      this.setStatus({ state: 'ok', lastSyncAt: nowIso(), error: null });
+      const changed = pushed > 0 || pulled > 0 || prevState !== 'ok' || !prevLastSyncAt;
+      this.setStatus({ state: 'ok', lastSyncAt: nowIso(), error: null }, { persist: changed });
     } catch (e) {
       if (e.kind === 'revoked') { this.stop(); this.setStatus({ state: 'disconnected', error: e.message }); }
       else this.setStatus({ state: 'offline', error: e.message });
@@ -195,25 +207,50 @@ export class SyncClient extends Emitter {
   }
 
   schedulePush() {
+    if (this.paused) return;
     clearTimeout(this.pushTimer);
     this.pushTimer = setTimeout(() => this.syncOnce(), this.pushDelayMs);
     this.pushTimer.unref?.(); // node: don't keep the process alive
   }
 
-  start() {
-    if (this.off || !SyncClient.configured(this.ctx)) return;
-    this.off = this.ctx.store.on('change', (e) => {
-      if (this.applying) return; // changes that just came from the server
-      if (e && e.tables && e.tables.every((t) => t === 'sync_local' || t === 'notifications_sent')) return;
-      if (this.running) this.again = true; else this.schedulePush();
-    });
+  startPolling() {
+    if (this.timers.length) return;
     const t = setInterval(() => this.syncOnce(), this.pullEveryMs);
     t.unref?.();
     this.timers.push(t);
+  }
+
+  start() {
+    if (this.off || !SyncClient.configured(this.ctx)) return;
+    this.started = true;
+    this.paused = false;
+    this.off = this.ctx.store.on('change', (e) => {
+      if (this.applying || this.paused) return; // changes that just came from the server, or backgrounded
+      if (e && e.tables && e.tables.every((t) => t === 'sync_local' || t === 'notifications_sent')) return;
+      if (this.running) this.again = true; else this.schedulePush();
+    });
+    this.startPolling();
+    this.syncOnce();
+  }
+
+  pause() {
+    if (!this.started || this.paused) return;
+    this.paused = true;
+    clearTimeout(this.pushTimer);
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+  }
+
+  resume() {
+    if (!this.started || !this.paused) return;
+    this.paused = false;
+    this.startPolling();
     this.syncOnce();
   }
 
   stop() {
+    this.started = false;
+    this.paused = false;
     if (this.off) { this.off(); this.off = null; }
     clearTimeout(this.pushTimer);
     for (const t of this.timers) clearInterval(t);
