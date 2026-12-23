@@ -29,8 +29,8 @@ jobs:
       - run: npm test
       - name: End-to-end (browser + mock services)
         run: |
-          npx playwright@1 install --with-deps chromium
           npm i --no-save playwright@1
+          npx playwright install --with-deps chromium
           npm run test:e2e
 
   version:
