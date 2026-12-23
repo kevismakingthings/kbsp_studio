@@ -188,8 +188,10 @@ function computeTotals(contract) {
   return { known, total, pct, retainer, balance: known ? total - retainer : null };
 }
 
-function buildModel(contract, template, settings) {
+function buildModel(contract, template, settings, options) {
   const f = contract.fields || {};
+  const fillableNames = !!(options && options.fillableNames);
+  const hasPartner = (template.eventRows || []).flat().some((fd) => fd && fd.key === 'partner_name');
   const tot = computeTotals(contract);
   const vars = {};
   for (const v of template.vars || []) {
@@ -218,7 +220,12 @@ function buildModel(contract, template, settings) {
     [0, 1].map((i) => {
       const fd = row[i];
       if (!fd) return { label: '', value: [''] };
-      return { label: fd.label, value: fieldDisplay(fd, f[fd.key]) };
+      const anchor = fillableNames && hasPartner && (fd.key === 'client_name' || fd.key === 'partner_name') ? fd.key : null;
+      return {
+        label: fd.label,
+        value: anchor ? [''] : fieldDisplay(fd, f[fd.key]),
+        anchor,
+      };
     })
   );
 
@@ -348,6 +355,14 @@ function tableRows(cols, rows, opts) {
     ops.push({ t: 'line', x1: L - 0.25, y1: 0, x2: R + 0.25, y2: 0 });
     ops.push({ t: 'line', x1: L - 0.25, y1: h, x2: R + 0.25, y2: h });
     for (const cx of cols) ops.push({ t: 'line', x1: cx, y1: -0.25, x2: cx, y2: h + 0.25 });
+    const rowAnchors = opts.cellAnchors && opts.cellAnchors[ri];
+    if (rowAnchors) {
+      rowAnchors.forEach((name, ci) => {
+        if (!name) return;
+        const padX = 2, padY = 2;
+        ops.push({ t: 'anchor', name, x: cols[ci] + padX, dy: padY, w: cols[ci + 1] - cols[ci] - 2 * padX, h: h - 2 * padY });
+      });
+    }
     return { h, ops };
   });
 }
@@ -381,7 +396,8 @@ function buildBlocks(model) {
   const heading = (t) => add('heading', textLines(t, { size: 11, font: 'bold', color: COLOR.navy }), { keepNext: true });
 
   heading('EVENT DETAILS');
-  add('table', tableRows(COLS.event, model.eventRows.map((r) => [r[0].label, r[0].value, r[1].label, r[1].value]), { boldCols: [0, 2] }), { split: 'rows' });
+  const eventAnchors = model.eventRows.map((r) => [null, r[0].anchor || null, null, r[1].anchor || null]);
+  add('table', tableRows(COLS.event, model.eventRows.map((r) => [r[0].label, r[0].value, r[1].label, r[1].value]), { boldCols: [0, 2], cellAnchors: eventAnchors }), { split: 'rows' });
 
   heading('PACKAGE & FEES');
   const pkgRows = [['Description', 'Amount', 'Price']]

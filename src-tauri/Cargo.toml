@@ -1,6 +1,6 @@
 [package]
 name = "kbsp-studio"
-version = "1.8.1"
+version = "1.8.2"
 description = "KBSP Studio"
 authors = ["kev_bot's shots! photography"]
 edition = "2021"

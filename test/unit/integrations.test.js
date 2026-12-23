@@ -366,9 +366,18 @@ test('Documenso: one-off PDF with fields on the signature lines, emailed, then t
   assert.equal(pl.recipients.length, 1);
   const r = pl.recipients[0];
   assert.deepEqual([r.name, r.email, r.role, r.signingOrder], ['Nathan', 'nathan@example.com', 'SIGNER', 1]);
-  assert.deepEqual(r.fields.map((f) => f.type), ['SIGNATURE', 'DATE']);
+  assert.deepEqual(r.fields.map((f) => f.type), ['SIGNATURE', 'DATE', 'TEXT', 'TEXT']);
+  const [cnField, pnField] = r.fields.slice(2);
+  assert.equal(cnField.page, 1);
+  assert.equal(cnField.fieldMeta.label, 'Client Name');
+  assert.equal(cnField.fieldMeta.text, 'Nathan');
+  assert.equal(cnField.fieldMeta.required, true);
+  assert.equal(pnField.page, 1);
+  assert.equal(pnField.fieldMeta.label, "Partner's Name");
+  assert.equal(pnField.fieldMeta.text, '');
+  assert.equal(pnField.fieldMeta.required, true);
   // percent of the page, from the same layout anchors the PDF was drawn with
-  const { anchors, pages } = (await import('../../src/core/contracts.js')).renderContractPdf(ctx.store.get('contracts', c.id).data, ctx.store.getSetting('business'), {});
+  const { anchors, pages } = (await import('../../src/core/contracts.js')).renderContractPdf(ctx.store.get('contracts', c.id).data, ctx.store.getSetting('business'), { fillableNames: true });
   const a = anchors.find((x) => x.name === 'client_signature');
   const sig = r.fields[0];
   assert.equal(sig.page, a.page);

@@ -47,15 +47,24 @@ export async function sendForSignature(ctx, contractId, { email, sendEmail = tru
   if (sendEmail && !email) throw new IntegrationError('Add the client\'s email, or choose "I\'ll text the link myself".');
   if (!(await p.status(ctx)).connected) throw new IntegrationError(`Connect ${p.label} in Settings > Connections first.`, { reconnect: true });
   const stamp = business.signatureImage ? { signatureImage: business.signatureImage, date: today() } : null;
-  const { bytes, fileName, anchors } = renderContractPdf(c.data, business, { stamp });
+  const isCouple = (c.data.template?.eventRows || []).flat().some((fd) => fd && fd.key === 'partner_name');
+  const { bytes, fileName, anchors } = renderContractPdf(c.data, business, { stamp, fillableNames: isCouple });
   const find = (name) => {
     const a = anchors.find((x) => x.name === name);
     if (!a) throw new IntegrationError(`This contract has no ${name.replace('_', ' ')} line to sign on.`);
     return a;
   };
+  const opt = (name) => anchors.find((x) => x.name === name) || null;
+  const textFields = [];
+  if (isCouple) {
+    const cn = opt('client_name');
+    if (cn) textFields.push({ name: 'client_name', label: 'Client Name', placeholder: 'Full Name', value: (c.data.fields?.client_name || '').trim() || (client.name || '').trim(), required: true, anchor: cn });
+    const pn = opt('partner_name');
+    if (pn) textFields.push({ name: 'partner_name', label: "Partner's Name", placeholder: "Partner's Full Name", value: (c.data.fields?.partner_name || '').trim() || (client.partner_name || '').trim(), required: true, anchor: pn });
+  }
   const signers = [];
   if (!stamp) signers.push({ role: 'Photographer', name: business.ownerName || business.businessName || 'Photographer', email: business.email || '', sendEmail: true, signature: find('photographer_signature'), date: find('photographer_date') });
-  signers.push({ role: 'Client', name: client.name, email: email || client.email || '', sendEmail: !!sendEmail, signature: find('client_signature'), date: find('client_date') });
+  signers.push({ role: 'Client', name: client.name, email: email || client.email || '', sendEmail: !!sendEmail, signature: find('client_signature'), date: find('client_date'), textFields });
 
   const res = await p.create(ctx, {
     title: fileName.replace(/\.pdf$/i, ''), fileName, bytes, signers, sendEmail: !!sendEmail, message,

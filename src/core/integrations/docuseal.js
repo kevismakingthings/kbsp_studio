@@ -48,6 +48,14 @@ export const docuseal = {
     const fields = signers.flatMap((s) => [
       { name: `${s.role} Signature`, type: 'signature', role: s.role, required: true, areas: [area(s.signature)] },
       { name: s.role === 'Client' ? 'Date' : `${s.role} Date`, type: 'date', role: s.role, required: true, areas: [area(s.date)] },
+      ...(s.textFields || []).map((tf) => ({
+        name: tf.label,
+        type: 'text',
+        role: s.role,
+        required: !!tf.required,
+        ...(tf.value ? { default_value: tf.value } : {}),
+        areas: [area(tf.anchor)],
+      })),
     ]);
     const body = {
       name: title,

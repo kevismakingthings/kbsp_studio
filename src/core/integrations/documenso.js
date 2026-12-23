@@ -98,8 +98,21 @@ export const documenso = {
         name: s.name,
         role: 'SIGNER',
         signingOrder: i + 1,
-        // the date in the contract's own text size (9pt)
-        fields: [field('SIGNATURE', s.signature), field('DATE', s.date, { type: 'date', fontSize: 9, textAlign: 'left' })],
+        // the date and optional fillable name fields in the contract's own text size (9pt)
+        fields: [
+          field('SIGNATURE', s.signature),
+          field('DATE', s.date, { type: 'date', fontSize: 9, textAlign: 'left' }),
+          ...(s.textFields || []).map((tf) => field('TEXT', tf.anchor, {
+            type: 'text',
+            label: tf.label,
+            placeholder: tf.placeholder,
+            text: tf.value || '',
+            required: !!tf.required,
+            readOnly: false,
+            fontSize: 9,
+            textAlign: 'left',
+          })),
+        ],
       })),
     };
     const created = await call(ctx, 'POST', '/envelope/create', {

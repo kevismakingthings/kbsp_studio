@@ -90,8 +90,8 @@ export function createContract(store, job, templateId) {
 }
 
 // ---------- rendering ----------
-export function contractPages(data, business) {
-  return KBContract.layout(KBContract.buildModel(data, data.template, business));
+export function contractPages(data, business, options) {
+  return KBContract.layout(KBContract.buildModel(data, data.template, business, options));
 }
 
 export function contractFileName(data, business) {
@@ -104,8 +104,8 @@ const shortDate = (iso) => {
 };
 
 // stamp: { signatureImage: dataURL, date: 'YYYY-MM-DD' } puts the photographer's signature on the PDF.
-export function renderContractPdf(data, business, { stamp } = {}) {
-  const pages = contractPages(data, business);
+export function renderContractPdf(data, business, { stamp, fillableNames } = {}) {
+  const pages = contractPages(data, business, { fillableNames });
   const name = contractFileName(data, business);
   const doc = KBContract.renderPDF(pages, jsPDF, KB_FONTS, {
     title: name.replace(/\.pdf$/, ''), author: business.ownerName || '', subject: data.template.title || '', creator: 'KBSP Studio',
